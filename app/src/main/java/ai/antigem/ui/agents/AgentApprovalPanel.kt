@@ -1,8 +1,11 @@
 package ai.antigem.ui.agents
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -63,10 +66,13 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.antigem.domain.model.AgentKind
+import ai.antigem.ui.components.LiquidGlassMotion
+import ai.antigem.ui.components.LiquidGlassSurface
 import ai.antigem.ui.components.MarkdownContent
 import ai.antigem.ui.components.a11yMinTouchTarget
 import ai.antigem.ui.components.accent
 import ai.antigem.ui.components.label
+import ai.antigem.ui.components.rememberReducedMotion
 import ai.antigem.ui.components.rememberTalkBackOn
 import ai.antigem.i18n.L
 
@@ -115,23 +121,40 @@ fun AgentApprovalPanel(
     val item = items.firstOrNull() ?: return
     ai.antigem.ui.components.FilterObscuredTouches() // an overlay can't tap "Allow" through this panel (Android 7–11)
     val accent = item.agent.accent()
-    Surface(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+    val reducedMotion = rememberReducedMotion()
+    LiquidGlassSurface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .animateContentSize(animationSpec = LiquidGlassMotion.sizeSpec(reducedMotion)),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.38f)),
+        tint = MaterialTheme.colorScheme.surface,
+        accentColor = accent,
         shadowElevation = 6.dp
     ) {
-        AnimatedContent(targetState = item, contentKey = { it.key }, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "approval") { current ->
+        AnimatedContent(
+            targetState = item,
+            contentKey = { it.key },
+            transitionSpec = {
+                val enter = if (reducedMotion) {
+                    fadeIn(LiquidGlassMotion.panelSpec(true))
+                } else {
+                    fadeIn(LiquidGlassMotion.panelSpec(false)) +
+                        scaleIn(initialScale = 0.985f, animationSpec = LiquidGlassMotion.panelSpec(false))
+                }
+                enter togetherWith fadeOut(LiquidGlassMotion.panelSpec(reducedMotion))
+            },
+            label = "approval"
+        ) { current ->
             key(current.key) {
-                ApprovalBody(current, count = items.size, onAllowAll = onAllowAll, onDenyAll = onDenyAll)
+                ApprovalBody(current, count = items.size, reducedMotion = reducedMotion, onAllowAll = onAllowAll, onDenyAll = onDenyAll)
             }
         }
     }
 }
 
 @Composable
-private fun ApprovalBody(item: ApprovalItem, count: Int, onAllowAll: (() -> Unit)?, onDenyAll: (() -> Unit)?) {
+private fun ApprovalBody(item: ApprovalItem, count: Int, reducedMotion: Boolean, onAllowAll: (() -> Unit)?, onDenyAll: (() -> Unit)?) {
     val accent = item.agent.accent()
     val talkBackOn = rememberTalkBackOn()
     var denying by remember { mutableStateOf(false) }
@@ -242,104 +265,118 @@ private fun ApprovalBody(item: ApprovalItem, count: Int, onAllowAll: (() -> Unit
             }
 
             Spacer(Modifier.height(10.dp))
-            if (denying) {
-                OutlinedTextField(
-                    value = feedback,
-                    onValueChange = { feedback = it },
-                    placeholder = { Text(item.denyPlaceholder, fontSize = 12.5.sp) },
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLines = 4
-                )
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { denying = false }) { Text(L.common.back) }
-                    Spacer(Modifier.width(6.dp))
-                    Button(
-                        onClick = { item.onDeny(feedback.trim().ifBlank { null }) },
-                        colors = ButtonDefaults.buttonColors(containerColor = if (item.secondary.isEmpty()) DenyRed else accent),
-                        shape = RoundedCornerShape(12.dp)
-                    ) { Text(item.denyLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
-                }
-                return@Column
-            }
-
-            if (item.secondary.isNotEmpty()) {
-                // plan review: stacked choices
-                Button(
-                    onClick = item.primary.onClick,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = AllowGreen)
-                ) {
-                    // fixed icons and colours: a language can't change what a button looks like (only English labels here)
-                    Icon(Icons.Outlined.Check, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(item.primary.label, fontWeight = FontWeight.SemiBold)
-                }
-                item.secondary.forEach { choice ->
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedButton(onClick = choice.onClick, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                        Text(choice.label, color = MaterialTheme.colorScheme.onSurface)
+            AnimatedContent(
+                targetState = denying,
+                transitionSpec = {
+                    val enter = if (reducedMotion) {
+                        fadeIn(LiquidGlassMotion.panelSpec(true))
+                    } else {
+                        fadeIn(LiquidGlassMotion.panelSpec(false)) +
+                            slideInVertically(animationSpec = LiquidGlassMotion.panelSpec(false)) { it / 6 }
                     }
-                }
-                TextButton(onClick = { denying = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        "${item.denyLabel}…",
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                        modifier = Modifier.clearAndSetSemantics { contentDescription = item.denyLabel }
-                    )
-                }
-                return@Column
-            }
-
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { denying = true }, contentPadding = PaddingValues(horizontal = 10.dp)) {
-                    Icon(Icons.Outlined.Close, null, tint = DenyRed, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(item.denyLabel, color = DenyRed, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(Modifier.weight(1f))
-                if (item.always.isNotEmpty()) {
-                    Box {
-                        OutlinedButton(
-                            onClick = { alwaysMenu = true },
+                    enter togetherWith fadeOut(LiquidGlassMotion.panelSpec(reducedMotion))
+                },
+                label = "approval_actions"
+            ) { isDenying ->
+                if (isDenying) {
+                    Column(Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = feedback,
+                            onValueChange = { feedback = it },
+                            placeholder = { Text(item.denyPlaceholder, fontSize = 12.5.sp) },
+                            textStyle = MaterialTheme.typography.bodyMedium,
                             shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(start = 12.dp, end = 6.dp),
-                            // TalkBack: "Always allow options" rather than a bare "Always" (it opens the list of always-allow choices)
-                            modifier = Modifier.semantics { contentDescription = L.agents.agentApproval.alwaysAllowOptions }
-                        ) {
-                            Text(L.agents.agentApproval.always, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
-                            Icon(Icons.Outlined.ExpandMore, null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                            modifier = Modifier.fillMaxWidth(),
+                            maxLines = 4
+                        )
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { denying = false }) { Text(L.common.back) }
+                            Spacer(Modifier.width(6.dp))
+                            Button(
+                                onClick = { item.onDeny(feedback.trim().ifBlank { null }) },
+                                colors = ButtonDefaults.buttonColors(containerColor = if (item.secondary.isEmpty()) DenyRed else accent),
+                                shape = RoundedCornerShape(12.dp)
+                            ) { Text(item.denyLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
                         }
-                        DropdownMenu(expanded = alwaysMenu, onDismissRequest = { alwaysMenu = false }) {
-                            item.always.forEach { choice ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text(choice.label, fontSize = 13.5.sp)
-                                            choice.description?.let { Text(it, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)) }
-                                        }
-                                    },
-                                    onClick = {
-                                        alwaysMenu = false
-                                        choice.onClick()
-                                    }
-                                )
+                    }
+                } else if (item.secondary.isNotEmpty()) {
+                    // plan review: stacked choices
+                    Column(Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = item.primary.onClick,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AllowGreen)
+                        ) {
+                            // fixed icons and colours: a language can't change what a button looks like (only English labels here)
+                            Icon(Icons.Outlined.Check, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(item.primary.label, fontWeight = FontWeight.SemiBold)
+                        }
+                        item.secondary.forEach { choice ->
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedButton(onClick = choice.onClick, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                                Text(choice.label, color = MaterialTheme.colorScheme.onSurface)
                             }
                         }
+                        TextButton(onClick = { denying = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                "${item.denyLabel}…",
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                modifier = Modifier.clearAndSetSemantics { contentDescription = item.denyLabel }
+                            )
+                        }
                     }
-                    Spacer(Modifier.width(8.dp))
-                }
-                Button(
-                    onClick = item.primary.onClick,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = AllowGreen),
-                    contentPadding = PaddingValues(horizontal = 18.dp)
-                ) {
-                    Icon(Icons.Outlined.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(item.primary.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                } else {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { denying = true }, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                            Icon(Icons.Outlined.Close, null, tint = DenyRed, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(item.denyLabel, color = DenyRed, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (item.always.isNotEmpty()) {
+                            Box {
+                                OutlinedButton(
+                                    onClick = { alwaysMenu = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(start = 12.dp, end = 6.dp),
+                                    // TalkBack: "Always allow options" rather than a bare "Always" (it opens the list of always-allow choices)
+                                    modifier = Modifier.semantics { contentDescription = L.agents.agentApproval.alwaysAllowOptions }
+                                ) {
+                                    Text(L.agents.agentApproval.always, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                                    Icon(Icons.Outlined.ExpandMore, null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                }
+                                DropdownMenu(expanded = alwaysMenu, onDismissRequest = { alwaysMenu = false }) {
+                                    item.always.forEach { choice ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Text(choice.label, fontSize = 13.5.sp)
+                                                    choice.description?.let { Text(it, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)) }
+                                                }
+                                            },
+                                            onClick = {
+                                                alwaysMenu = false
+                                                choice.onClick()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Button(
+                            onClick = item.primary.onClick,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AllowGreen),
+                            contentPadding = PaddingValues(horizontal = 18.dp)
+                        ) {
+                            Icon(Icons.Outlined.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(item.primary.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        }
+                    }
                 }
             }
         }

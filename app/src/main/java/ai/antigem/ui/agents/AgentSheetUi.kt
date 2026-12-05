@@ -1,5 +1,6 @@
 package ai.antigem.ui.agents
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -7,6 +8,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,11 +27,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
@@ -40,8 +45,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.antigem.domain.model.AgentKind
+import ai.antigem.ui.components.LiquidGlassMotion
 import ai.antigem.ui.components.accent
 import ai.antigem.ui.components.label
+import ai.antigem.ui.components.pressSpringScale
+import ai.antigem.ui.components.rememberReducedMotion
 import ai.antigem.i18n.L
 
 /** Sheet header shared by both agents' pickers: agent mark, title, "Agent · detail" line, refresh. */
@@ -71,12 +79,20 @@ fun AgentSheetHeader(
         }
         actions?.invoke()
         if (onRefresh != null) {
-            val angle = if (refreshing) {
+            val reducedMotion = rememberReducedMotion()
+            val angleState: State<Float>? = if (refreshing && !reducedMotion) {
                 rememberInfiniteTransition(label = "sheet_refresh")
-                    .animateFloat(0f, 360f, infiniteRepeatable(tween(800, easing = LinearEasing), RepeatMode.Restart), label = "sheet_refresh_angle").value
-            } else 0f
+                    .animateFloat(0f, 360f, infiniteRepeatable(tween(800, easing = LinearEasing), RepeatMode.Restart), label = "sheet_refresh_angle")
+            } else null
             IconButton(onClick = onRefresh, enabled = !refreshing, modifier = Modifier.size(38.dp)) {
-                Icon(Icons.Outlined.Refresh, L.common.refresh, tint = agent.accent(), modifier = Modifier.size(20.dp).rotate(angle))
+                Icon(
+                    Icons.Outlined.Refresh,
+                    L.common.refresh,
+                    tint = agent.accent(),
+                    modifier = Modifier
+                        .size(20.dp)
+                        .graphicsLayer { rotationZ = angleState?.value ?: 0f }
+                )
             }
         }
     }
@@ -106,6 +122,7 @@ fun <T> SegmentedSelector(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val reducedMotion = rememberReducedMotion()
     Row(
         modifier
             .fillMaxWidth()
@@ -117,19 +134,34 @@ fun <T> SegmentedSelector(
     ) {
         options.forEach { (value, text) ->
             val isOn = value == selected
+            val interactionSource = remember { MutableInteractionSource() }
+            val bgColor by animateColorAsState(
+                targetValue = if (isOn) accent else Color.Transparent,
+                animationSpec = LiquidGlassMotion.pillSpec(reducedMotion),
+                label = "segment_bg"
+            )
+            val textColor by animateColorAsState(
+                targetValue = if (isOn) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                animationSpec = LiquidGlassMotion.pillSpec(reducedMotion),
+                label = "segment_text"
+            )
             Surface(
                 onClick = { onSelect(value) },
+                interactionSource = interactionSource,
                 shape = RoundedCornerShape(9.dp),
-                color = if (isOn) accent else Color.Transparent,
+                color = bgColor,
                 // TalkBack: "Selected" / "Not selected"
-                modifier = Modifier.weight(1f).semantics { this.selected = isOn }
+                modifier = Modifier
+                    .weight(1f)
+                    .pressSpringScale(interactionSource, reducedMotion, pressedScale = 0.97f)
+                    .semantics { this.selected = isOn }
             ) {
                 Box(Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                     Text(
                         text,
                         fontSize = 12.sp,
                         fontWeight = if (isOn) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (isOn) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                        color = textColor,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

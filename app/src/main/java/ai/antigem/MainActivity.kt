@@ -27,6 +27,8 @@ import ai.antigem.ui.chat.ChatViewModelHolder
 import ai.antigem.ui.ide.IdeScreen
 import ai.antigem.ui.components.pageSnapshotSource
 import ai.antigem.ui.components.hiddenWhileOffscreen
+import ai.antigem.ui.components.persistentScreenTransition
+import ai.antigem.ui.components.rememberReducedMotion
 import ai.antigem.i18n.L
 
 enum class AppViewMode {
@@ -510,16 +512,17 @@ class MainActivity : ComponentActivity() {
                         CompositionLocalProvider(
                             ai.antigem.ui.components.LocalAppFocusCoordinator provides focusCoordinator
                         ) {
+                            val reducedMotion = rememberReducedMotion()
                             Box(modifier = Modifier.fillMaxSize()) {
                                 // Persistent Chat Screen (Never destroyed on toggle)
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.CHAT
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else -20000f
-                                        }
+                                        .persistentScreenTransition(
+                                            visible = currentViewMode == AppViewMode.CHAT,
+                                            offscreenSign = -1f,
+                                            reducedMotion = reducedMotion
+                                        )
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.CHAT, pageOverviewInUse)
                                         // hidden: out of TalkBack's and the keyboard's reach (draws the same)
@@ -555,11 +558,11 @@ class MainActivity : ComponentActivity() {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.IDE
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else 20000f
-                                        }
+                                        .persistentScreenTransition(
+                                            visible = currentViewMode == AppViewMode.IDE,
+                                            offscreenSign = 1f,
+                                            reducedMotion = reducedMotion
+                                        )
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.IDE, pageOverviewInUse)
                                         // hidden: out of TalkBack's and the keyboard's reach (draws the same)
@@ -590,11 +593,11 @@ class MainActivity : ComponentActivity() {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.TERMINAL
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else 20000f
-                                        }
+                                        .persistentScreenTransition(
+                                            visible = currentViewMode == AppViewMode.TERMINAL,
+                                            offscreenSign = 1f,
+                                            reducedMotion = reducedMotion
+                                        )
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.TERMINAL, pageOverviewInUse)
                                         // hidden: out of TalkBack's and the keyboard's reach (draws the same)
@@ -621,11 +624,11 @@ class MainActivity : ComponentActivity() {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.BROWSER
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else 20000f
-                                        }
+                                        .persistentScreenTransition(
+                                            visible = currentViewMode == AppViewMode.BROWSER,
+                                            offscreenSign = 1f,
+                                            reducedMotion = reducedMotion
+                                        )
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.BROWSER, pageOverviewInUse)
                                         // hidden: out of TalkBack's and the keyboard's reach (draws the same)
@@ -644,11 +647,11 @@ class MainActivity : ComponentActivity() {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.NOTES
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else 20000f
-                                        }
+                                        .persistentScreenTransition(
+                                            visible = currentViewMode == AppViewMode.NOTES,
+                                            offscreenSign = 1f,
+                                            reducedMotion = reducedMotion
+                                        )
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.NOTES, pageOverviewInUse)
                                         // hidden: out of TalkBack's and the keyboard's reach (draws the same)
@@ -669,11 +672,11 @@ class MainActivity : ComponentActivity() {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.FILES
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else 20000f
-                                        }
+                                        .persistentScreenTransition(
+                                            visible = currentViewMode == AppViewMode.FILES,
+                                            offscreenSign = 1f,
+                                            reducedMotion = reducedMotion
+                                        )
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.FILES, pageOverviewInUse)
                                         // hidden: out of TalkBack's and the keyboard's reach (draws the same)
@@ -727,11 +730,11 @@ class MainActivity : ComponentActivity() {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.RUN
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else 20000f
-                                        }
+                                        .persistentScreenTransition(
+                                            visible = currentViewMode == AppViewMode.RUN,
+                                            offscreenSign = 1f,
+                                            reducedMotion = reducedMotion
+                                        )
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.RUN, pageOverviewInUse)
                                         // hidden: out of TalkBack's and the keyboard's reach (draws the same)
@@ -815,11 +818,11 @@ class MainActivity : ComponentActivity() {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.NETWORK
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else 20000f
-                                        }
+                                        .persistentScreenTransition(
+                                            visible = currentViewMode == AppViewMode.NETWORK,
+                                            offscreenSign = 1f,
+                                            reducedMotion = reducedMotion
+                                        )
                                         .pageSnapshotSource(AppViewMode.NETWORK, pageOverviewInUse)
                                         .hiddenWhileOffscreen(currentViewMode == AppViewMode.NETWORK)
                                 ) {
@@ -856,11 +859,11 @@ class MainActivity : ComponentActivity() {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.TEAMS
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else 20000f
-                                        }
+                                        .persistentScreenTransition(
+                                            visible = currentViewMode == AppViewMode.TEAMS,
+                                            offscreenSign = 1f,
+                                            reducedMotion = reducedMotion
+                                        )
                                         .pageSnapshotSource(AppViewMode.TEAMS, pageOverviewInUse)
                                         .hiddenWhileOffscreen(currentViewMode == AppViewMode.TEAMS)
                                 ) {
@@ -882,7 +885,12 @@ class MainActivity : ComponentActivity() {
 
                                 // Private Space (passwords, keys, private notes): composed only while it is the page shown, so nothing of
                                 // it exists off screen, and never pictured for the page overview (PageSnapshots skips it)
-                                if (currentViewMode == AppViewMode.PRIVATE_SPACE) {
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = currentViewMode == AppViewMode.PRIVATE_SPACE,
+                                    enter = AppScreenTransitions.enter(reducedMotion),
+                                    exit = AppScreenTransitions.exit(reducedMotion),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
                                     Box(modifier = Modifier.fillMaxSize()) {
                                         ai.antigem.ui.privatespace.PrivateSpaceScreen(
                                             onClose = {

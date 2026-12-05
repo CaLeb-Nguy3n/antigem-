@@ -1,10 +1,10 @@
 package ai.antigem.ui.chat
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,8 +33,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -51,7 +51,10 @@ import ai.antigem.domain.model.ToolType
 import ai.antigem.theme.AppColors
 import ai.antigem.theme.ClaudeTerracotta
 import ai.antigem.theme.QuotaGreen
+import ai.antigem.ui.components.LiquidGlassMotion
 import ai.antigem.ui.components.MarkdownBlock
+import ai.antigem.ui.components.pressSpringScale
+import ai.antigem.ui.components.rememberReducedMotion
 import kotlinx.coroutines.delay
 import ai.antigem.i18n.L
 
@@ -91,11 +94,13 @@ fun StepGroupPill(group: ChatFeedItem.StepGroup, onToggle: () -> Unit, modifier:
         TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = onSurface, fontFeatureSettings = "tnum")
     }
 
-    val rotation by animateFloatAsState(
+    val reducedMotion = rememberReducedMotion()
+    val rotationState = animateFloatAsState(
         targetValue = if (group.expanded) 90f else 0f,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = LiquidGlassMotion.pillSpec(reducedMotion),
         label = "step_group_chevron"
     )
+    val interactionSource = remember { MutableInteractionSource() }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
     Surface(
@@ -105,11 +110,14 @@ fun StepGroupPill(group: ChatFeedItem.StepGroup, onToggle: () -> Unit, modifier:
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp)
+            .pressSpringScale(interactionSource, reducedMotion, pressedScale = 0.985f)
     ) {
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
                 .clickable(
+                    interactionSource = interactionSource,
+                    indication = androidx.compose.material3.ripple(),
                     onClickLabel = if (group.expanded) L.chat.stepGroupPill.hideSteps else L.chat.stepGroupPill.showSteps,
                     role = Role.Button,
                     onClick = onToggle
@@ -162,7 +170,7 @@ fun StepGroupPill(group: ChatFeedItem.StepGroup, onToggle: () -> Unit, modifier:
                 tint = muted.copy(alpha = 0.7f),
                 modifier = Modifier
                     .size(18.dp)
-                    .rotate(rotation)
+                    .graphicsLayer { rotationZ = rotationState.value }
             )
         }
     }

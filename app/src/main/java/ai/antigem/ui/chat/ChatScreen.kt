@@ -4,6 +4,10 @@ import ai.antigem.theme.themeWallpaper
 import ai.antigem.ui.components.ChatToast
 import ai.antigem.ui.components.ChatToastType
 import ai.antigem.ui.components.AppToastHelper
+import ai.antigem.ui.components.LiquidGlassMotion
+import ai.antigem.ui.components.LiquidGlassSurface
+import ai.antigem.ui.components.pressSpringScale
+import ai.antigem.ui.components.rememberReducedMotion
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -42,6 +46,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -294,34 +299,51 @@ private fun ChatJumpButton(
     val showUpArrow = showScrollButton() && scrollDirection() == ScrollDirection.UP && !isAtTop()
     val showDownArrow = showScrollButton() && scrollDirection() == ScrollDirection.DOWN && !isAtBottom()
     val isVisible = (showUpArrow || showDownArrow) && rowCount > 2
+    val reducedMotion = rememberReducedMotion()
+    val interactionSource = remember { MutableInteractionSource() }
 
     androidx.compose.animation.AnimatedVisibility(
         visible = isVisible,
-        enter = fadeIn() + scaleIn(initialScale = 0.8f),
-        exit = fadeOut() + scaleOut(targetScale = 0.8f),
+        enter = if (reducedMotion) fadeIn(LiquidGlassMotion.pillSpec(true))
+        else fadeIn(LiquidGlassMotion.pillSpec(false)) + scaleIn(initialScale = 0.82f, animationSpec = LiquidGlassMotion.pillSpec(false)),
+        exit = if (reducedMotion) fadeOut(LiquidGlassMotion.pillSpec(true))
+        else fadeOut(LiquidGlassMotion.pillSpec(false)) + scaleOut(targetScale = 0.82f, animationSpec = LiquidGlassMotion.pillSpec(false)),
         modifier = modifier
     ) {
-        Surface(
+        LiquidGlassSurface(
             modifier = Modifier
                 .size(38.dp)
+                .pressSpringScale(interactionSource, reducedMotion, pressedScale = 0.90f)
                 .clip(CircleShape)
-                .clickable(role = Role.Button) { onJump(showUpArrow) },
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(),
+                    role = Role.Button
+                ) { onJump(showUpArrow) },
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            shadowElevation = 6.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+            tint = MaterialTheme.colorScheme.surface,
+            accentColor = ClaudeTerracotta,
+            shadowElevation = 6.dp
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.fillMaxSize()
             ) {
-                Icon(
-                    imageVector = if (showUpArrow) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                    contentDescription = if (showUpArrow) L.chat.screen.jumpToTop else L.chat.screen.jumpToBottom,
-                    tint = ClaudeTerracotta,
-                    modifier = Modifier.size(22.dp)
-                )
+                AnimatedContent(
+                    targetState = showUpArrow,
+                    transitionSpec = {
+                        fadeIn(LiquidGlassMotion.pillSpec(reducedMotion)) togetherWith
+                            fadeOut(LiquidGlassMotion.pillSpec(reducedMotion))
+                    },
+                    label = "jump_arrow_dir"
+                ) { up ->
+                    Icon(
+                        imageVector = if (up) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (up) L.chat.screen.jumpToTop else L.chat.screen.jumpToBottom,
+                        tint = ClaudeTerracotta,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
     }
@@ -3274,19 +3296,20 @@ fun ChatScreen(
                     }
                 }
 
+                val reducedMotion = rememberReducedMotion()
                 // Dynamic Bridge / Project / Model Initialization Banner
                 AnimatedVisibility(
                     visible = isAgyChat && !bridgeStatusMessage.isNullOrBlank() && !inputExpanded,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
+                    enter = fadeIn(LiquidGlassMotion.panelSpec(reducedMotion)) + expandVertically(LiquidGlassMotion.sizeSpec(reducedMotion)),
+                    exit = fadeOut(LiquidGlassMotion.panelSpec(reducedMotion)) + shrinkVertically(LiquidGlassMotion.sizeSpec(reducedMotion))
                 ) {
-                    Surface(
+                    LiquidGlassSurface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 3.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
-                        border = BorderStroke(1.dp, ClaudeTerracotta.copy(alpha = 0.35f))
+                        shape = RoundedCornerShape(12.dp),
+                        tint = MaterialTheme.colorScheme.surfaceVariant,
+                        accentColor = ClaudeTerracotta
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -3313,16 +3336,16 @@ fun ChatScreen(
                 // Disconnection / Reconnecting Inline Banner (Compact, non-intrusive with Reconnect action)
                 AnimatedVisibility(
                     visible = isAgyChat && (isServerOnline == false || isReconnecting) && messages.isNotEmpty() && !inputExpanded,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
+                    enter = expandVertically(LiquidGlassMotion.sizeSpec(reducedMotion)) + fadeIn(LiquidGlassMotion.panelSpec(reducedMotion)),
+                    exit = shrinkVertically(LiquidGlassMotion.sizeSpec(reducedMotion)) + fadeOut(LiquidGlassMotion.panelSpec(reducedMotion))
                 ) {
-                    Surface(
+                    LiquidGlassSurface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 3.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isReconnecting) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f) else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.88f),
-                        border = BorderStroke(1.dp, if (isReconnecting) MaterialTheme.colorScheme.outline.copy(alpha = 0.2f) else MaterialTheme.colorScheme.error.copy(alpha = 0.25f))
+                        shape = RoundedCornerShape(12.dp),
+                        tint = if (isReconnecting) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.errorContainer,
+                        accentColor = if (isReconnecting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                     ) {
                         Row(
                             modifier = Modifier
@@ -3408,8 +3431,8 @@ fun ChatScreen(
                 SideEffect { if (approvalItems.isNotEmpty()) lastApprovalItems[0] = approvalItems }
                 AnimatedVisibility(
                     visible = approvalItems.isNotEmpty(),
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
+                    enter = expandVertically(LiquidGlassMotion.sizeSpec(reducedMotion)) + fadeIn(LiquidGlassMotion.panelSpec(reducedMotion)),
+                    exit = shrinkVertically(LiquidGlassMotion.sizeSpec(reducedMotion)) + fadeOut(LiquidGlassMotion.panelSpec(reducedMotion))
                 ) {
                     ai.antigem.ui.agents.AgentApprovalPanel(
                         items = approvalItems.ifEmpty { lastApprovalItems[0] },
@@ -3456,8 +3479,8 @@ fun ChatScreen(
                 }
                 AnimatedVisibility(
                     visible = pendingQuestion != null && approvalItems.isEmpty(),
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
+                    enter = expandVertically(LiquidGlassMotion.sizeSpec(reducedMotion)) + fadeIn(LiquidGlassMotion.panelSpec(reducedMotion)),
+                    exit = shrinkVertically(LiquidGlassMotion.sizeSpec(reducedMotion)) + fadeOut(LiquidGlassMotion.panelSpec(reducedMotion))
                 ) {
                     pendingQuestion?.let { q ->
                         ai.antigem.ui.agents.AgentQuestionPanel(
@@ -4778,11 +4801,6 @@ fun ChatToastBanner(
         ChatToastType.ERROR -> ai.antigem.theme.AppColors.dangerContainer
         ChatToastType.INFO -> ai.antigem.theme.AppColors.card
     }
-    val borderColor = when (toast.type) {
-        ChatToastType.SUCCESS -> ai.antigem.theme.AppColors.success.copy(alpha = 0.7f)
-        ChatToastType.ERROR -> ai.antigem.theme.AppColors.danger.copy(alpha = 0.7f)
-        ChatToastType.INFO -> ClaudeTerracotta.copy(alpha = 0.7f)
-    }
     val iconColor = when (toast.type) {
         ChatToastType.SUCCESS -> ai.antigem.theme.AppColors.success
         ChatToastType.ERROR -> ai.antigem.theme.AppColors.danger
@@ -4795,13 +4813,13 @@ fun ChatToastBanner(
     }
     val textColor = ai.antigem.theme.AppColors.onBackground
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .shadow(elevation = 12.dp, shape = RoundedCornerShape(14.dp)),
+    LiquidGlassSurface(
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        color = bgColor,
-        border = BorderStroke(1.dp, borderColor)
+        tint = bgColor,
+        contentColor = textColor,
+        accentColor = iconColor,
+        shadowElevation = 10.dp
     ) {
         Row(
             modifier = Modifier

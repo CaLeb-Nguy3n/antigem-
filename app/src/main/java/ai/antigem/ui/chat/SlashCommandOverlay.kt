@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import ai.antigem.data.remote.SlashCommandItem
 import ai.antigem.theme.QuotaGreen
 import ai.antigem.ui.components.AgyAccent
+import ai.antigem.ui.components.LiquidGlassSurface
 import ai.antigem.theme.ClaudeTerracotta
 import ai.antigem.i18n.L
 
@@ -81,13 +82,11 @@ fun SlashCommandOverlay(
         .toList()
         .sortedBy { (type, _) -> order.indexOf(type).let { if (it < 0) order.size else it } }
 
-    Surface(
+    LiquidGlassSurface(
         modifier = modifier.fillMaxWidth().semantics { paneTitle = L.chat.slashCommandOverlay.commands },
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
-        shadowElevation = 10.dp,
-        tonalElevation = 2.dp
+        tint = MaterialTheme.colorScheme.surface,
+        shadowElevation = 8.dp
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp),

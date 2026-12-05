@@ -1,5 +1,6 @@
 package ai.antigem.ui.components
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -511,14 +512,16 @@ fun FloatingSwitcherWidget(
                 }
         ) {
             // The pill's and panel's dp follow the chosen size (see density above)
+            val reducedMotion = rememberReducedMotion()
             CompositionLocalProvider(LocalDensity provides density) {
-                // Solid fill with a single shadow: a see-through fill let the shadow underneath show through as a
-                // second, smaller circle behind the arrow
-                Surface(
+                LiquidGlassSurface(
+                    modifier = Modifier
+                        .pressSpringScale(pillInteractionSource, reducedMotion, pressedScale = 0.93f)
+                        .animateContentSize(animationSpec = LiquidGlassMotion.sizeSpec(reducedMotion)),
                     shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)),
-                    shadowElevation = 8.dp
+                    tint = MaterialTheme.colorScheme.surface,
+                    accentColor = ClaudeTerracotta,
+                    shadowElevation = 6.dp
                 ) {
                     if (!isExpanded) {
                         // Collapsed Compact Pill with the chosen icon (by default not an arrow, so it can't be mistaken for
