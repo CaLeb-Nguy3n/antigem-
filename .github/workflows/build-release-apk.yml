@@ -50,19 +50,19 @@ jobs:
       - name: Run LiquidGlassSurface unit tests
         run: sh ./gradlew :app:testDebugUnitTest --tests ai.antigem.ui.components.LiquidGlassSurfaceTest
 
-      - name: Build arm64 Release APK
-        run: sh ./gradlew :app:assembleRelease -Pabi=arm64 -Pnetcap=bundle
+      - name: Build arm64 side-by-side APK (ai.antidev)
+        run: sh ./gradlew :app:assembleDebug -Pabi=arm64 -Pchroot=false
 
       - name: Package APK output
         run: |
           VERSION_NAME=$(python3 scripts/release_version.py name)
           mkdir -p output
-          cp app/build/outputs/apk/release/antiGem-release.apk "output/AntiGem-v${VERSION_NAME}-liquid-glass-release.apk"
+          cp app/build/outputs/apk/debug/antiGem-debug.apk "output/AntiGem-Dev-v${VERSION_NAME}-liquid-glass.apk"
           ls -lh output/
 
-      - name: Upload Release APK artifact
+      - name: Upload side-by-side APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: antigem-liquid-glass-release-apk
+          name: antigem-dev-liquid-glass-apk
           path: output/*.apk
           retention-days: 14
