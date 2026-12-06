@@ -325,7 +325,7 @@ fun AgyControlsStrip(
     if (modeSheet) {
         ClaudePickerSheet(
             title = "Mode & Thinking Effort",
-            subtitle = "Choose between fast responses or deeper step-by-step planning",
+            detail = "Choose between fast responses or deeper step-by-step planning",
             onDismiss = { modeSheet = false },
             agent = AgentKind.AGY
         ) {
