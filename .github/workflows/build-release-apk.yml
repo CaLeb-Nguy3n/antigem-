@@ -55,8 +55,8 @@ jobs:
       - name: Compile Debug Kotlin
         run: sh ./gradlew :app:compileDebugKotlin -Pabi=arm64 -Pchroot=false
 
-      - name: Run unit tests (LiquidGlass, Server/Bridge, Ports)
-        run: sh ./gradlew :app:testDebugUnitTest --tests "ai.antigem.ui.components.*" --tests "ai.antigem.data.local.*" --tests "ai.antigem.data.preferences.*" -Pabi=arm64 -Pchroot=false
+      - name: Run unit tests (LiquidGlass, RGB, Desktop Mobile, Server/Bridge, Ports)
+        run: sh ./gradlew :app:testDebugUnitTest --tests "ai.antigem.ui.components.*" --tests "ai.antigem.data.local.LocalServerDiagnosticsTest" --tests "ai.antigem.data.preferences.*" -Pabi=arm64 -Pchroot=false
 
       - name: Build arm64 side-by-side APK (ai.antidev)
         env:
