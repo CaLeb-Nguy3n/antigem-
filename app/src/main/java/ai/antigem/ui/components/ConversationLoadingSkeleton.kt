@@ -9,12 +9,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -531,12 +535,21 @@ fun NewChatCheckingAuthPromptCard(
 
 /**
  * Clean, friendly card displayed when the server is stopped / offline.
- * Informs the user that the engine is offline and instructs them to tap the header status dot to start, restart, stop, or view logs.
+ * Shows the real local bridge diagnostic (port conflict, missing runtime, crash tail) and provides
+ * 1-tap Auto-Reconnect / Restart Bridge or Install Runtime actions.
  */
 @Composable
 fun ServerStoppedPromptCard(
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onReconnectOrRestart: (() -> Unit)? = null,
+    onInstallBootstrap: (() -> Unit)? = null,
+    onOpenLogs: (() -> Unit)? = null
 ) {
+    val diagnostic by ai.antigem.data.local.LocalServerManager.diagnostic.collectAsState()
+    val serverStatus by ai.antigem.data.local.LocalServerManager.status.collectAsState()
+    val isStarting = serverStatus is ai.antigem.data.local.LocalServerStatus.Starting
+    val isBootstrapMissing = diagnostic?.reason == ai.antigem.data.local.BridgeFailureReason.BOOTSTRAP_NOT_INSTALLED
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -548,21 +561,32 @@ fun ServerStoppedPromptCard(
             modifier = Modifier
                 .size(60.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                .background(
+                    if (diagnostic != null) MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
+                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                ),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Outlined.PowerSettingsNew,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                modifier = Modifier.size(28.dp)
-            )
+            if (isStarting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(26.dp),
+                    strokeWidth = 2.5.dp,
+                    color = ClaudeTerracotta
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.PowerSettingsNew,
+                    contentDescription = null,
+                    tint = if (diagnostic != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                    modifier = Modifier.size(28.dp)
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(16.dp))
 
         Text(
-            text = L.components.conversationLoadingSkeleton.antigravityIsStopped,
+            text = diagnostic?.title ?: L.components.conversationLoadingSkeleton.antigravityIsStopped,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
@@ -572,12 +596,184 @@ fun ServerStoppedPromptCard(
         Spacer(modifier = Modifier.height(8.dp))
 
         Text(
-            text = L.components.conversationLoadingSkeleton.theLocalAiEngineIsCurrently,
+            text = diagnostic?.detail ?: L.components.conversationLoadingSkeleton.theLocalAiEngineIsCurrently,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
             textAlign = TextAlign.Center,
             lineHeight = 20.sp
         )
+
+        diagnostic?.let { diag ->
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            ) {
+                Text(
+                    text = "${diag.bridgeUrl} • port ${diag.expectedPort}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        if (onReconnectOrRestart != null || onInstallBootstrap != null || onOpenLogs != null) {
+            Spacer(modifier = Modifier.height(16.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isBootstrapMissing && onInstallBootstrap != null) {
+                    Button(
+                        onClick = onInstallBootstrap,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ClaudeTerracotta)
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Install Runtime", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                } else if (onReconnectOrRestart != null) {
+                    Button(
+                        onClick = onReconnectOrRestart,
+                        enabled = !isStarting,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ClaudeTerracotta)
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isStarting) "Starting…" else "Restart & Reconnect",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                if (onOpenLogs != null) {
+                    OutlinedButton(
+                        onClick = onOpenLogs,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(L.common.serverLogs, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact inline diagnostic banner shown above the composer when the local bridge/hub is disconnected.
+ * Collects [LocalServerManager] flows internally so ChatScreen's main lambda captures nothing extra.
+ */
+@Composable
+fun ChatOfflineDiagnosticBanner(
+    isReconnecting: Boolean,
+    onReconnect: () -> Unit,
+    onInstallBootstrap: () -> Unit,
+    onOpenLogs: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val diagnostic by ai.antigem.data.local.LocalServerManager.diagnostic.collectAsState()
+    val serverStatus by ai.antigem.data.local.LocalServerManager.status.collectAsState()
+    val busy = isReconnecting || serverStatus is ai.antigem.data.local.LocalServerStatus.Starting
+    val isBootstrapMissing = diagnostic?.reason == ai.antigem.data.local.BridgeFailureReason.BOOTSTRAP_NOT_INSTALLED
+
+    LiquidGlassSurface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 3.dp),
+        shape = RoundedCornerShape(14.dp),
+        tint = if (busy) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.errorContainer,
+        accentColor = if (busy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(13.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .background(MaterialTheme.colorScheme.error, CircleShape)
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            busy -> L.chat.screen.connectingToAntigravity
+                            diagnostic != null -> diagnostic!!.title
+                            else -> L.chat.screen.antigravityDisconnected
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (busy) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onErrorContainer,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                    if (!busy && diagnostic != null) {
+                        Text(
+                            text = diagnostic!!.detail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            lineHeight = 14.sp
+                        )
+                    }
+                }
+            }
+            if (!busy) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = onOpenLogs,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Logs",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                    TextButton(
+                        onClick = if (isBootstrapMissing) onInstallBootstrap else onReconnect,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isBootstrapMissing) Icons.Default.Download else Icons.Default.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isBootstrapMissing) "Install" else L.common.reconnect,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

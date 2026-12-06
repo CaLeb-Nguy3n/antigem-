@@ -729,10 +729,13 @@ class AgyChatBackend(
     fun start() {
         // 1. Hub status live monitoring via WebSocket
         backendScope.launch {
+            var disconnectAttempt = 0
             while (currentCoroutineContext().isActive) {
                 try {
                     val wsUrl = AuthPreferences.currentBridgeWsUrl
                     agyBridgeService.monitorHubStatus(wsUrl).collect { status ->
+                        disconnectAttempt = 0
+                        ai.antigem.data.local.LocalServerManager.clearDiagnostic()
                         // the bridge answers: learn its version (the app warns when it differs from the app's)
                         ai.antigem.data.remote.BridgeInfo.refreshVersionIfUnknown()
                         when (status.status) {
@@ -779,7 +782,17 @@ class AgyChatBackend(
                     _isBridgeOnline.value = false
                     agyBridgeService.resetState()
                     ai.antigem.data.remote.BridgeInfo.reset()
-                    delay(1000)
+                    if (!AuthPreferences.currentRemoteMode) {
+                        runCatching { ai.antigem.data.local.LocalServerManager.refreshDiagnosticIfOffline(application) }
+                    }
+                    val backoffMs = when (disconnectAttempt) {
+                        0 -> 1_000L
+                        1 -> 2_000L
+                        2 -> 3_500L
+                        else -> 5_000L
+                    }
+                    disconnectAttempt = (disconnectAttempt + 1).coerceAtMost(4)
+                    delay(backoffMs)
                 }
             }
         }
@@ -1147,7 +1160,8 @@ class AgyChatBackend(
     }
 
     /**
-     * Retries all connections: both sidebar conversation list and active chat stream
+     * Retries all connections: both sidebar conversation list and active chat stream.
+     * In local phone mode, also kicks off / restarts the local bridge if it is down.
      */
     override fun retryConnections() {
         _conversationError.value = null
@@ -1157,16 +1171,42 @@ class AgyChatBackend(
             _isLoadingConversation.value = true
         }
         _isReconnecting.value = true
-        syncAgyConversations(force = true)
-        val convId = conv?.id
-        if (!convId.isNullOrBlank() && isExistingConv) {
-            startPersistentStream(convId)
-        }
-        refreshQuotas()
-        checkBridgeHealth()
-        checkAgyAuthStatus()
         backendScope.launch {
+            if (!AuthPreferences.currentRemoteMode && _isBridgeOnline.value != true) {
+                val mgr = ai.antigem.data.local.LocalServerManager
+                val isChroot = ai.antigem.data.local.chroot.ChrootManager.isActive(application)
+                authPrefs.ensureLocalPortsForBuild(chroot = isChroot)
+                val installed = isChroot || ai.antigem.data.local.LocalEnvironmentManager.isInstalled(application)
+                if (!installed) {
+                    mgr.refreshDiagnosticIfOffline(application)
+                    _isReconnecting.value = false
+                    return@launch
+                }
+                val st = mgr.status.value
+                if (st !is ai.antigem.data.local.LocalServerStatus.Starting) {
+                    val force = st is ai.antigem.data.local.LocalServerStatus.Running ||
+                        st is ai.antigem.data.local.LocalServerStatus.Error
+                    mgr.startServer(application, forceRestart = force)
+                }
+                withTimeoutOrNull(8_000L) {
+                    while (mgr.status.value is ai.antigem.data.local.LocalServerStatus.Starting) {
+                        delay(200)
+                    }
+                }
+            }
+            syncAgyConversations(force = true)
+            val convId = conv?.id
+            if (!convId.isNullOrBlank() && isExistingConv) {
+                startPersistentStream(convId)
+            }
+            refreshQuotas()
+            checkBridgeHealth()
+            checkAgyAuthStatus()
             ai.antigem.data.daemon.IdeDaemonManager.checkHealthAndReconnect(isSilent = false)
+            delay(1_200L)
+            if (_isServerOnline.value != true) {
+                _isReconnecting.value = false
+            }
         }
     }
 

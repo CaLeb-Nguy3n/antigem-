@@ -55,7 +55,13 @@ func BuildFramedHeader(token string) string {
 func getTokenFilePath() string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		home = "/data/data/com.termux/files/home"
+		if h := os.Getenv("HOME"); h != "" {
+			home = h
+		} else if p := os.Getenv("PREFIX"); p != "" {
+			home = filepath.Clean(filepath.Join(p, "..", "home"))
+		} else {
+			home = "/data/data/com.termux/files/home"
+		}
 	}
 	return filepath.Join(home, ".antigem_bridge", "csrf_token.txt")
 }

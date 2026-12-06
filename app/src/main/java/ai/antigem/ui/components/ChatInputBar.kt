@@ -13,12 +13,15 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -62,6 +65,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -248,6 +252,8 @@ fun ChatInputBar(
      */
     expanded: Boolean = false,
     onExpandedChange: (Boolean) -> Unit = {},
+    /** Live agent state driving the draw-phase Apple Intelligence RGB glow around the composer. */
+    agentState: ComposerAgentState = ComposerAgentState.IDLE,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -659,6 +665,7 @@ fun ChatInputBar(
     val showExpandButton = expanded || textLineCount >= 3
     val talkBackOn = rememberTalkBackOn()
     val reducedMotion = rememberReducedMotion()
+    var isInputFocused by remember { mutableStateOf(false) }
     // a voice note replaces the text box with the recording row: back to the normal size
     LaunchedEffect(isRecordingAudio) { if (isRecordingAudio && expanded) onExpandedChange(false) }
 
@@ -672,8 +679,9 @@ fun ChatInputBar(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        // see-through over the theme's wallpaper (TEST, see ThemeExtras); the input card below stays solid
-        color = ai.antigem.theme.chatPartBackground()
+        // Transparent when real backdrop blur is active so scrolled chat messages glide visibly behind
+        // the floating Liquid Glass composer card; solid only when expanded full-screen or without Haze.
+        color = if (LocalHazeState.current != null && !expanded) Color.Transparent else ai.antigem.theme.chatPartBackground()
     ) {
         Column(
             modifier = Modifier
@@ -688,13 +696,19 @@ fun ChatInputBar(
                 modifier = Modifier.padding(bottom = 6.dp)
             )
 
-            // Claude-style unified rounded Liquid Glass input card
+            // Claude-style unified rounded Liquid Glass input card with draw-phase agent-reactive RGB rim
             LiquidGlassSurface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(
                         if (expanded) Modifier.weight(1f)
                         else Modifier.animateContentSize(animationSpec = LiquidGlassMotion.sizeSpec(reducedMotion))
+                    )
+                    .agentReactiveRgbBorder(
+                        state = agentState,
+                        isFocused = isInputFocused,
+                        shape = RoundedCornerShape(24.dp),
+                        reducedMotion = reducedMotion
                     ),
                 shape = RoundedCornerShape(24.dp),
                 tint = ai.antigem.theme.AppColors.card,
@@ -981,6 +995,73 @@ fun ChatInputBar(
                             }
                         }
 
+                        // Removable @file/@folder context chips derived from inline @path tokens
+                        val inlineMentions by remember(textFieldState) {
+                            derivedStateOf { extractInlineContextMentions(textFieldState.text.toString()) }
+                        }
+                        AnimatedVisibility(
+                            visible = inlineMentions.isNotEmpty(),
+                            enter = expandVertically(LiquidGlassMotion.sizeSpec(reducedMotion)) + fadeIn(LiquidGlassMotion.pillSpec(reducedMotion)),
+                            exit = shrinkVertically(LiquidGlassMotion.sizeSpec(reducedMotion)) + fadeOut(LiquidGlassMotion.pillSpec(reducedMotion))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                inlineMentions.forEach { mentionPath ->
+                                    val label = mentionPath.substringAfterLast('/').ifBlank { mentionPath }
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = ClaudeTerracotta.copy(alpha = 0.13f),
+                                        border = BorderStroke(0.6.dp, ClaudeTerracotta.copy(alpha = 0.35f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Outlined.InsertDriveFile,
+                                                contentDescription = null,
+                                                tint = ClaudeTerracotta,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = "@$label",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.widthIn(max = 140.dp)
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable(role = Role.Button) {
+                                                        val updated = removeInlineContextMention(textFieldState.text.toString(), mentionPath)
+                                                        textFieldState.setTextAndPlaceCursorAtEnd(updated)
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Close,
+                                                    contentDescription = L.common.remove,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // 1. Text Field Area on Top
                         val pasteReceiver = remember(onPasteUris) { onPasteUris?.let { Modifier.pastedFilesReceiver(it) } ?: Modifier }
                         Box(
@@ -1001,6 +1082,7 @@ fun ChatInputBar(
                             .fillMaxWidth()
                             .then(if (expanded) Modifier.fillMaxHeight() else Modifier)
                             .focusRequester(focusRequester)
+                            .onFocusChanged { isInputFocused = it.isFocused }
                             .then(pasteReceiver)
                             .padding(horizontal = 4.dp, vertical = 2.dp),
                         colors = TextFieldDefaults.colors(
@@ -1610,3 +1692,21 @@ private fun isImageAttachment(att: ChatAttachment): Boolean =
             att.name.endsWith(".jpeg", true) || att.name.endsWith(".webp", true) ||
             att.name.endsWith(".gif", true) || att.mimeType?.startsWith("image/") == true
         )
+
+private val INLINE_CONTEXT_MENTION_REGEX = Regex("""(?:^|\s)@([A-Za-z0-9_.\-/~]+(?:/[A-Za-z0-9_.\-~]+|\.[A-Za-z0-9_]+))""")
+
+internal fun extractInlineContextMentions(text: String): List<String> {
+    if (!text.contains('@')) return emptyList()
+    return INLINE_CONTEXT_MENTION_REGEX.findAll(text)
+        .map { it.groupValues[1].trimEnd('.', ',', ';', ':') }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .toList()
+}
+
+internal fun removeInlineContextMention(text: String, mentionPath: String): String {
+    val escaped = Regex.escape("@$mentionPath")
+    return text.replace(Regex("""(^|\s)$escaped(?=\s|$)"""), "$1")
+        .replace(Regex("""[ \t]{2,}"""), " ")
+        .trimStart()
+}

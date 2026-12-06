@@ -14,6 +14,8 @@
 .cxx
 local.properties
 *.jks
+# Fixed dev-only signing keystore for side-by-side ai.antidev builds so CI updates never conflict on signature
+!app/antidev-dev.jks
 *.keystore
 release.jks
 

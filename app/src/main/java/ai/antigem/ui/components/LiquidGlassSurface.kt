@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,8 +56,20 @@ import androidx.compose.ui.unit.dp
 import ai.antigem.theme.AppColors
 import ai.antigem.theme.hasThemeWallpaper
 import ai.antigem.theme.isAppInDarkTheme
+import dev.chrisbanes.haze.HazeDefaults
+import dev.chrisbanes.haze.HazeProgressive
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
 import kotlin.math.max
 import kotlin.math.min
+
+/**
+ * Shared backdrop [HazeState] provided by screen/app containers so glass chrome (TopAppBar,
+ * ChatInputBar, approval sheets, floating switcher) blurs the live scrolling content behind it.
+ */
+val LocalHazeState = compositionLocalOf<HazeState?> { null }
 
 /**
  * Shared spring presets for intentional 60-120fps motion.
@@ -142,6 +155,21 @@ internal fun liquidGlassBaseAlpha(
         else -> if (isDark) 0.91f else 0.94f
     }
     return if (hasWallpaper) (base + 0.06f).coerceAtMost(0.96f) else base
+}
+
+/**
+ * Translucent tint alpha used over a real live backdrop blur (Haze on API 32+), allowing scrolled
+ * messages and wallpaper to bleed visibly through the frosted glass while preserving contrast.
+ */
+internal fun liquidGlassBackdropTintAlpha(
+    isDark: Boolean,
+    hasWallpaper: Boolean,
+    hasRealBlur: Boolean,
+    apiLevel: Int = Build.VERSION.SDK_INT
+): Float {
+    if (!hasRealBlur) return liquidGlassBaseAlpha(isDark, hasWallpaper, apiLevel)
+    val base = if (isDark) 0.56f else 0.64f
+    return if (hasWallpaper) (base + 0.06f).coerceAtMost(0.76f) else base
 }
 
 /**
@@ -248,11 +276,12 @@ fun rememberLiquidGlassColors(
 }
 
 /**
- * Minimal Liquid Glass surface that isolates visual effects onto a background layer so foreground text and
- * icons always remain razor-sharp:
- * - API 33+: cached AGSL RuntimeShader (subtle edge refraction + top-left specular rim + accent tint).
- * - API 31-32: lightweight RenderEffect blur on the translucent backdrop layer.
- * - API 24-30: high-contrast translucent fallback with top sheen and 1dp hairline border.
+ * Apple-style Liquid Glass surface with real live backdrop blur (via Haze when [hazeState] is
+ * provided), specular top sheen, crisp 1dp refractive hairline rim, and zero-crash API 24-30 fallback:
+ * - API 32+ with [hazeState]: real live backdrop blur (`hazeEffect` + optional [HazeProgressive]) +
+ *   frosted translucent tint + specular edge sheen so messages & wallpaper blur behind chrome.
+ * - Without [hazeState] on API 33+: cached AGSL RuntimeShader specular rim & frosted surface.
+ * - API 24-31 fallback: high-contrast translucent scrim + top sheen + 1dp hairline border.
  */
 @Composable
 fun LiquidGlassSurface(
@@ -263,18 +292,55 @@ fun LiquidGlassSurface(
     accentColor: Color = Color.Unspecified,
     borderWidth: Dp = 1.dp,
     shadowElevation: Dp = 0.dp,
+    hazeState: HazeState? = LocalHazeState.current,
+    blurRadius: Dp = 24.dp,
+    progressive: HazeProgressive? = null,
+    useBackdropBlur: Boolean = true,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val isDark = isAppInDarkTheme()
+    val hasWallpaper = hasThemeWallpaper()
+    val screenBg = MaterialTheme.colorScheme.background
     val colors = rememberLiquidGlassColors(tint = tint, accentColor = accentColor, contentColor = contentColor)
     val shadowModifier = remember(shadowElevation, shape) {
         if (shadowElevation > 0.dp) Modifier.shadow(elevation = shadowElevation, shape = shape, clip = false)
         else Modifier
     }
-    // Cached per (shape, colors, borderWidth) so content recompositions never re-run drawWithCache or re-allocate AGSL shaders.
-    val glassLayerModifier = remember(shape, colors, borderWidth) {
-        Modifier
-            .liquidGlassHairlineBorder(shape = shape, colors = colors, borderWidth = borderWidth)
-            .liquidGlassBackdrop(shape = shape, colors = colors)
+    val useHaze = useBackdropBlur && hazeState != null
+    val hazeStyle = remember(colors, isDark, hasWallpaper, screenBg, blurRadius, useHaze) {
+        if (!useHaze) {
+            HazeStyle.Unspecified
+        } else {
+            val blurTintAlpha = liquidGlassBackdropTintAlpha(
+                isDark = isDark,
+                hasWallpaper = hasWallpaper,
+                hasRealBlur = true
+            )
+            HazeStyle(
+                backgroundColor = screenBg,
+                tint = HazeTint(colors.fill.copy(alpha = blurTintAlpha)),
+                blurRadius = blurRadius,
+                noiseFactor = if (isDark) 0.05f else 0.03f,
+                fallbackTint = HazeTint(colors.fill)
+            )
+        }
+    }
+    // Cached per inputs so content recompositions never re-run drawWithCache or re-allocate shaders.
+    val glassLayerModifier = remember(shape, colors, borderWidth, useHaze, hazeState, hazeStyle, progressive) {
+        if (useHaze && hazeState != null) {
+            Modifier
+                .hazeEffect(state = hazeState, style = hazeStyle) {
+                    if (progressive != null) {
+                        this.progressive = progressive
+                    }
+                }
+                .liquidGlassSpecularSheen(colors = colors)
+                .liquidGlassHairlineBorder(shape = shape, colors = colors, borderWidth = borderWidth)
+        } else {
+            Modifier
+                .liquidGlassHairlineBorder(shape = shape, colors = colors, borderWidth = borderWidth)
+                .liquidGlassBackdrop(shape = shape, colors = colors)
+        }
     }
 
     Box(
@@ -282,8 +348,8 @@ fun LiquidGlassSurface(
             .then(shadowModifier)
             .clip(shape)
     ) {
-        // Dedicated glass backdrop layer: shader/blur never touches foreground text or icons,
-        // and the 1dp hairline border draws outside the blur layer so it stays crisp on API 31-32.
+        // Dedicated glass backdrop layer: blur/shader never touches foreground text or icons,
+        // and the 1dp specular hairline border stays razor-sharp on all API levels.
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -292,6 +358,21 @@ fun LiquidGlassSurface(
         CompositionLocalProvider(LocalContentColor provides contentColor) {
             content()
         }
+    }
+}
+
+private fun Modifier.liquidGlassSpecularSheen(
+    colors: LiquidGlassColors
+): Modifier = this.drawWithCache {
+    val sheenBrush = Brush.verticalGradient(
+        colorStops = arrayOf(
+            0.0f to colors.specularTop.copy(alpha = colors.specularTop.alpha * 0.75f),
+            0.38f to Color.Transparent,
+            1.0f to colors.accentGlow.copy(alpha = colors.accentGlow.alpha * 0.45f)
+        )
+    )
+    onDrawBehind {
+        drawRect(brush = sheenBrush)
     }
 }
 

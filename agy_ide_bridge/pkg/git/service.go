@@ -35,8 +35,8 @@ func getGitBinary() string {
 
 func getEnv() []string {
 	env := os.Environ()
-	termuxBin := "/data/data/com.termux/files/usr/bin"
-	home, _ := os.UserHomeDir()
+	termuxBin := filepath.Join(config.TermuxPrefixDir(), "bin")
+	home := config.TermuxHomeDir()
 	localBin := filepath.Join(home, ".local", "bin")
 	geminiBin := filepath.Join(home, ".gemini", "bin")
 

@@ -509,8 +509,10 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
+                        val appHazeState = dev.chrisbanes.haze.rememberHazeState()
                         CompositionLocalProvider(
-                            ai.antigem.ui.components.LocalAppFocusCoordinator provides focusCoordinator
+                            ai.antigem.ui.components.LocalAppFocusCoordinator provides focusCoordinator,
+                            ai.antigem.ui.components.LocalHazeState provides appHazeState
                         ) {
                             val reducedMotion = rememberReducedMotion()
                             Box(modifier = Modifier.fillMaxSize()) {

@@ -30,8 +30,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -220,11 +220,15 @@ fun AgentToolCallCard(
         else -> MaterialTheme.colorScheme.onSurface
     }
 
-    val rotation by animateFloatAsState(
+    val reducedMotion = rememberReducedMotion()
+    val rotationState = animateFloatAsState(
         targetValue = if (isExpanded) 90f else 0f,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = LiquidGlassMotion.pillSpec(reducedMotion),
         label = "tool_chevron_rotation"
     )
+    val diffStats = remember(isEditFile, toolCall.output) {
+        if (isEditFile && toolCall.output.isNotBlank()) computeUnifiedDiffStats(toolCall.output) else null
+    }
 
     Column(
         modifier = modifier
@@ -242,7 +246,7 @@ fun AgentToolCallCard(
                 .padding(horizontal = 4.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Frontend Expand Chevron (-> / rotating arrow)
+            // Frontend Expand Chevron (-> / rotating arrow, isolated in draw phase)
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 // the row says Expanded / Collapsed
@@ -250,7 +254,7 @@ fun AgentToolCallCard(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                 modifier = Modifier
                     .size(16.dp)
-                    .rotate(rotation)
+                    .graphicsLayer { rotationZ = rotationState.value }
             )
 
             Spacer(modifier = Modifier.width(4.dp))
@@ -379,6 +383,38 @@ fun AgentToolCallCard(
                     Icon(Icons.Default.Image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(11.dp))
                     Spacer(modifier = Modifier.width(3.dp))
                     Text(badgeCount.toString(), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            // Unified diff +added / -removed badge on file edits (Desktop/Cursor style)
+            diffStats?.let { (added, removed) ->
+                Row(
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (added > 0) {
+                        Text(
+                            text = "+$added",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = QuotaGreen
+                        )
+                    }
+                    if (removed > 0) {
+                        Text(
+                            text = "-$removed",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = ai.antigem.theme.AppColors.danger
+                        )
+                    }
                 }
             }
 
@@ -583,11 +619,11 @@ fun AgentToolCallCard(
             }
         }
 
-        // Expanded Terminal / Tool Output
+        // Expanded Terminal / Tool Output (smooth spring reveal respecting Reduce Motion)
         AnimatedVisibility(
             visible = isExpanded,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
+            enter = fadeIn(LiquidGlassMotion.panelSpec(reducedMotion)) + expandVertically(LiquidGlassMotion.sizeSpec(reducedMotion)),
+            exit = fadeOut(LiquidGlassMotion.panelSpec(reducedMotion)) + shrinkVertically(LiquidGlassMotion.sizeSpec(reducedMotion))
         ) {
             Surface(
                 shape = RoundedCornerShape(8.dp),

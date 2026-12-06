@@ -18,9 +18,20 @@ import java.io.InputStream
 import java.io.OutputStream
 import ai.antigem.i18n.L
 
-/** PATH for SSH sessions; also finds the tools of AntiGem or Termux when the host is an Android phone. */
-const val UNIVERSAL_SSH_PATH =
-    "export PATH=\"\$HOME/.local/bin:\$HOME/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/data/data/ai.antigem/files/usr/bin:/data/data/com.termux/files/usr/bin:\$PATH\"; "
+/** PATH for SSH sessions; prioritizes this build's own Linux bin dir before fallback phone environments. */
+val UNIVERSAL_SSH_PATH: String = buildUniversalSshPath(ai.antigem.BuildConfig.APPLICATION_ID)
+
+internal fun buildUniversalSshPath(packageName: String, filesDirPath: String? = null): String {
+    val ownBin = filesDirPath?.trimEnd('/')?.takeIf { it.isNotBlank() }?.let { "$it/usr/bin" }
+        ?: "/data/data/$packageName/files/usr/bin"
+    val appBins = linkedSetOf(
+        ownBin,
+        "/data/data/$packageName/files/usr/bin",
+        "/data/data/ai.antigem/files/usr/bin",
+        "/data/data/com.termux/files/usr/bin"
+    ).joinToString(":")
+    return "export PATH=\"\$HOME/.local/bin:\$HOME/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$appBins:\$PATH\"; "
+}
 
 data class TmuxWindowInfo(
     val index: Int,

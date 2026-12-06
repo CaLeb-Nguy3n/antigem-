@@ -47,6 +47,24 @@ internal fun looksLikeUnifiedDiff(text: String): Boolean {
     return changed > 0
 }
 
+/**
+ * Counts added and removed lines in a unified diff (skipping file headers like `+++`/`---`),
+ * returning `null` when [text] is not a unified diff or has zero changes.
+ */
+internal fun computeUnifiedDiffStats(text: String): Pair<Int, Int>? {
+    if (!looksLikeUnifiedDiff(text)) return null
+    var added = 0
+    var removed = 0
+    for (line in text.lineSequence()) {
+        if (line.isEmpty() || isDiffFileHeader(line)) continue
+        when {
+            line.startsWith("+") -> added++
+            line.startsWith("-") -> removed++
+        }
+    }
+    return if (added > 0 || removed > 0) added to removed else null
+}
+
 /** The kind of each line of a diff, by its first character (see [looksLikeUnifiedDiff]). */
 internal enum class DiffLineKind { ADDED, REMOVED, HUNK, OTHER, FOLD }
 

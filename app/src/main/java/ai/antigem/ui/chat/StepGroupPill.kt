@@ -1,15 +1,27 @@
 package ai.antigem.ui.chat
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,11 +33,11 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
@@ -52,11 +64,42 @@ import ai.antigem.theme.AppColors
 import ai.antigem.theme.ClaudeTerracotta
 import ai.antigem.theme.QuotaGreen
 import ai.antigem.ui.components.LiquidGlassMotion
+import ai.antigem.ui.components.LiquidGlassSurface
 import ai.antigem.ui.components.MarkdownBlock
 import ai.antigem.ui.components.pressSpringScale
 import ai.antigem.ui.components.rememberReducedMotion
 import kotlinx.coroutines.delay
 import ai.antigem.i18n.L
+
+@Immutable
+internal enum class AgentTimelinePhase {
+    THINKING,
+    TOOL_CALLS,
+    VERIFICATION,
+    DONE
+}
+
+private val VERIFICATION_CMD_REGEX = Regex(
+    """\b(test|pytest|jest|vitest|gradle|gradlew|lint|check|verify|compile|build|cargo\s+test|go\s+test|npm\s+test|pnpm\s+test)\b""",
+    RegexOption.IGNORE_CASE
+)
+
+internal fun isVerificationCommand(command: String): Boolean =
+    command.isNotBlank() && VERIFICATION_CMD_REGEX.containsMatchIn(command)
+
+internal fun resolveAgentTimelinePhase(
+    live: Boolean,
+    thinking: Boolean,
+    runningTools: Int,
+    hasTools: Boolean,
+    hasVerification: Boolean
+): AgentTimelinePhase = when {
+    !live -> AgentTimelinePhase.DONE
+    hasVerification && runningTools > 0 -> AgentTimelinePhase.VERIFICATION
+    thinking && runningTools == 0 -> AgentTimelinePhase.THINKING
+    runningTools > 0 || hasTools -> if (hasVerification) AgentTimelinePhase.VERIFICATION else AgentTimelinePhase.TOOL_CALLS
+    else -> AgentTimelinePhase.THINKING
+}
 
 /**
  * A run of agent steps folded into one pill: "Working 12s · 5 tool calls · 2 running" while the agent works,
@@ -100,13 +143,38 @@ fun StepGroupPill(group: ChatFeedItem.StepGroup, onToggle: () -> Unit, modifier:
         animationSpec = LiquidGlassMotion.pillSpec(reducedMotion),
         label = "step_group_chevron"
     )
+    val livePulseState: State<Float>? = if (group.live && !reducedMotion) {
+        rememberInfiniteTransition(label = "step_live_pulse").animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "step_dot_alpha"
+        )
+    } else null
+    val phase = remember(group.live, summary) {
+        resolveAgentTimelinePhase(
+            live = group.live,
+            thinking = summary.thinking,
+            runningTools = summary.running,
+            hasTools = summary.tools > 0,
+            hasVerification = summary.hasVerification
+        )
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = onSurface.copy(alpha = 0.04f),
-        border = BorderStroke(1.dp, onSurface.copy(alpha = 0.08f)),
+    LiquidGlassSurface(
+        shape = RoundedCornerShape(14.dp),
+        tint = AppColors.card,
+        accentColor = when {
+            group.live -> accent
+            summary.failed > 0 -> danger
+            else -> Color.Unspecified
+        },
+        useBackdropBlur = false,
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp)
@@ -114,7 +182,7 @@ fun StepGroupPill(group: ChatFeedItem.StepGroup, onToggle: () -> Unit, modifier:
     ) {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .clickable(
                     interactionSource = interactionSource,
                     indication = androidx.compose.material3.ripple(),
@@ -124,18 +192,38 @@ fun StepGroupPill(group: ChatFeedItem.StepGroup, onToggle: () -> Unit, modifier:
                 )
                 // TalkBack: "…, Collapsed, Button, double-tap to show steps" (the ticking clock is not in here on purpose)
                 .semantics { stateDescription = if (group.expanded) L.components.a11y.expanded else L.components.a11y.collapsed }
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(horizontal = 11.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(modifier = Modifier.size(14.dp), contentAlignment = Alignment.Center) {
-                when {
-                    group.live -> Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .background(accent, CircleShape)
-                    )
-                    summary.failed > 0 -> Icon(Icons.Default.Warning, contentDescription = null, tint = danger, modifier = Modifier.size(14.dp))
-                    else -> Icon(Icons.Default.DoneAll, contentDescription = null, tint = QuotaGreen, modifier = Modifier.size(14.dp))
+            Box(modifier = Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                AnimatedContent(
+                    targetState = when {
+                        group.live -> 0
+                        summary.failed > 0 -> 1
+                        else -> 2
+                    },
+                    transitionSpec = {
+                        fadeIn(LiquidGlassMotion.pillSpec(reducedMotion)) togetherWith
+                            fadeOut(LiquidGlassMotion.pillSpec(reducedMotion))
+                    },
+                    label = "step_status_icon"
+                ) { badgeKind ->
+                    when (badgeKind) {
+                        0 -> Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .graphicsLayer {
+                                    val p = livePulseState?.value ?: 1f
+                                    alpha = p
+                                    val s = 0.85f + 0.25f * p
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                                .background(accent, CircleShape)
+                        )
+                        1 -> Icon(Icons.Default.Warning, contentDescription = null, tint = danger, modifier = Modifier.size(14.dp))
+                        else -> Icon(Icons.Default.DoneAll, contentDescription = null, tint = QuotaGreen, modifier = Modifier.size(14.dp))
+                    }
                 }
             }
             Spacer(modifier = Modifier.width(8.dp))
@@ -154,11 +242,22 @@ fun StepGroupPill(group: ChatFeedItem.StepGroup, onToggle: () -> Unit, modifier:
                         modifier = Modifier.weight(1f, fill = false)
                     )
                 }
+                // Desktop-style compact task timeline progression (Thinking → Tool Calls → Verification)
+                if (group.live || summary.tools > 0) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    AgentTimelinePhaseStrip(
+                        phase = phase,
+                        hasThoughts = summary.thoughts > 0,
+                        hasTools = summary.tools > 0,
+                        hasVerification = summary.hasVerification,
+                        accent = accent
+                    )
+                }
                 // the latest step, open or closed (an empty line when there is none): the pill keeps one height
                 Text(
                     text = summary.latest,
                     fontSize = 11.sp,
-                    color = muted.copy(alpha = 0.8f),
+                    color = muted.copy(alpha = 0.82f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -172,6 +271,71 @@ fun StepGroupPill(group: ChatFeedItem.StepGroup, onToggle: () -> Unit, modifier:
                     .size(18.dp)
                     .graphicsLayer { rotationZ = rotationState.value }
             )
+        }
+    }
+}
+
+@Composable
+private fun AgentTimelinePhaseStrip(
+    phase: AgentTimelinePhase,
+    hasThoughts: Boolean,
+    hasTools: Boolean,
+    hasVerification: Boolean,
+    accent: Color
+) {
+    val activeIdx = when (phase) {
+        AgentTimelinePhase.THINKING -> 0
+        AgentTimelinePhase.TOOL_CALLS -> 1
+        AgentTimelinePhase.VERIFICATION -> 2
+        AgentTimelinePhase.DONE -> 3
+    }
+    val steps = listOf(
+        "Thinking" to (activeIdx > 0 || hasThoughts),
+        "Tool Calls" to (activeIdx > 1 || hasTools),
+        "Verification" to (activeIdx > 2 && hasVerification)
+    )
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        steps.forEachIndexed { idx, (label, reached) ->
+            val isActive = idx == activeIdx
+            val isCompleted = activeIdx > idx && reached
+            val dotColor = when {
+                isActive -> accent
+                isCompleted -> QuotaGreen
+                else -> muted.copy(alpha = 0.45f)
+            }
+            val textColor = when {
+                isActive -> accent
+                isCompleted -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+                else -> muted
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(if (isActive) 6.dp else 4.5.dp)
+                        .background(dotColor, CircleShape)
+                )
+                Text(
+                    text = label,
+                    fontSize = 10.sp,
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                    color = textColor,
+                    maxLines = 1
+                )
+            }
+            if (idx < steps.lastIndex) {
+                Text(
+                    text = "›",
+                    fontSize = 10.sp,
+                    color = muted.copy(alpha = 0.5f)
+                )
+            }
         }
     }
 }
@@ -197,6 +361,7 @@ private data class StepSummary(
     val running: Int,
     val thinking: Boolean,
     val failed: Int,
+    val hasVerification: Boolean,
     val latest: String
 )
 
@@ -206,12 +371,16 @@ private fun summarize(steps: List<ChatFeedItem.AssistantBlock>): StepSummary {
     var running = 0
     var thinking = false
     var failed = 0
+    var hasVerification = false
     for (step in steps) {
         when (val block = step.block) {
             is MarkdownBlock.AgentTool -> {
                 tools++
                 if (block.toolCall.status == "RUNNING") running++
                 if (failed(block.toolCall)) failed++
+                if (block.toolCall.toolType == ToolType.BASH && isVerificationCommand(block.toolCall.command)) {
+                    hasVerification = true
+                }
             }
             is MarkdownBlock.AgentThought -> {
                 thoughts++
@@ -220,7 +389,7 @@ private fun summarize(steps: List<ChatFeedItem.AssistantBlock>): StepSummary {
             else -> {}
         }
     }
-    return StepSummary(tools, thoughts, running, thinking, failed, steps.lastOrNull()?.let { stepLabel(it) }.orEmpty())
+    return StepSummary(tools, thoughts, running, thinking, failed, hasVerification, steps.lastOrNull()?.let { stepLabel(it) }.orEmpty())
 }
 
 private fun plural(n: Int, one: String, many: String) = if (n == 1) "1 $one" else "$n $many"

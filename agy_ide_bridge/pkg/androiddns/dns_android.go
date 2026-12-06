@@ -21,6 +21,9 @@ func init() {
 	if prefix := os.Getenv("PREFIX"); prefix != "" {
 		files = append(files, filepath.Join(prefix, "etc", "resolv.conf"))
 	}
+	if home := os.Getenv("HOME"); home != "" {
+		files = append(files, filepath.Join(home, "..", "usr", "etc", "resolv.conf"))
+	}
 	files = append(files, "/data/data/com.termux/files/usr/etc/resolv.conf")
 	var servers []string
 	for _, f := range files {

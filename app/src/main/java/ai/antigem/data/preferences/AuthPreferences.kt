@@ -234,9 +234,45 @@ class AuthPreferences(private val context: Context) {
         /** The defaults every install used before ports became per app; a saved copy of them follows the new default. */
         private const val LEGACY_HUB_URL = "http://127.0.0.1:1235"
         private const val LEGACY_BRIDGE_HTTP_URL = "http://127.0.0.1:1234"
+        /** Release (ai.antigem) default ports; an ai.antidev local install must never point here when running side-by-side. */
+        internal const val RELEASE_BRIDGE_PORT = 1236
+        internal const val RELEASE_HUB_PORT = 1237
 
-        fun migrateHubUrl(url: String): String = if (url.trimEnd('/') == LEGACY_HUB_URL) DEFAULT_HUB_URL else url
-        fun migrateBridgeUrl(url: String): String = if (url.trimEnd('/') == LEGACY_BRIDGE_HTTP_URL) DEFAULT_BRIDGE_HTTP_URL else url
+        internal fun isConflictingLoopbackPort(url: String, expectedPort: Int, otherKnownLocalPorts: Set<Int>): Boolean {
+            val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
+            val host = uri.host ?: return false
+            if (!isLoopbackHost(host)) return false
+            val port = uri.port
+            return port > 0 && port != expectedPort && port in otherKnownLocalPorts
+        }
+
+        fun migrateHubUrl(
+            url: String,
+            expectedPort: Int = ai.antigem.BuildConfig.HUB_PORT,
+            defaultUrl: String = DEFAULT_HUB_URL,
+            isRemote: Boolean = currentRemoteMode
+        ): String {
+            val clean = url.trim().trimEnd('/')
+            if (clean == LEGACY_HUB_URL) return defaultUrl
+            if (!isRemote && expectedPort != RELEASE_HUB_PORT && isConflictingLoopbackPort(clean, expectedPort, setOf(RELEASE_HUB_PORT))) {
+                return defaultUrl
+            }
+            return url
+        }
+
+        fun migrateBridgeUrl(
+            url: String,
+            expectedPort: Int = ai.antigem.BuildConfig.BRIDGE_PORT,
+            defaultUrl: String = DEFAULT_BRIDGE_HTTP_URL,
+            isRemote: Boolean = currentRemoteMode
+        ): String {
+            val clean = url.trim().trimEnd('/')
+            if (clean == LEGACY_BRIDGE_HTTP_URL) return defaultUrl
+            if (!isRemote && expectedPort != RELEASE_BRIDGE_PORT && isConflictingLoopbackPort(clean, expectedPort, setOf(RELEASE_BRIDGE_PORT))) {
+                return defaultUrl
+            }
+            return url
+        }
 
         @Volatile
         private var storedHubUrl: String = DEFAULT_HUB_URL
@@ -431,17 +467,17 @@ class AuthPreferences(private val context: Context) {
     init {
         settingsContext = context.applicationContext
         if (syncPrefs.getBoolean(SETTINGS_RESET_NOTICE, false)) settingsResetNotice.value = true
+        currentRemoteMode = syncPrefs.getBoolean("remote_mode", false)
+        currentRemoteTunnel = syncPrefs.getBoolean("remote_tunnel", false)
         val savedHub = syncPrefs.getString("agy_hub_url", null)
         val savedBridgeHttp = syncPrefs.getString("agy_bridge_http_url", null)
-        if (!savedHub.isNullOrBlank()) currentHubUrl = migrateHubUrl(savedHub)
-        if (!savedBridgeHttp.isNullOrBlank()) currentBridgeHttpUrl = migrateBridgeUrl(savedBridgeHttp)
+        if (!savedHub.isNullOrBlank()) currentHubUrl = migrateHubUrl(savedHub, isRemote = currentRemoteMode)
+        if (!savedBridgeHttp.isNullOrBlank()) currentBridgeHttpUrl = migrateBridgeUrl(savedBridgeHttp, isRemote = currentRemoteMode)
         val inspectorOn = syncPrefs.getBoolean("is_network_inspector_enabled", false)
         val inspectorFloating = syncPrefs.getBoolean("is_floating_network_inspector_enabled", false)
         ai.antigem.data.remote.inspector.NetworkInspectorManager.isEnabled = inspectorOn
         ai.antigem.data.remote.inspector.NetworkInspectorManager.isFloatingBubbleEnabled = inspectorFloating
 
-        currentRemoteMode = syncPrefs.getBoolean("remote_mode", false)
-        currentRemoteTunnel = syncPrefs.getBoolean("remote_tunnel", false)
         currentSshPrivateKey = syncPrefs.getString("ssh_private_key", "") ?: ""
         currentSshKeyPassphrase = syncPrefs.getString("ssh_key_passphrase", "") ?: ""
 
@@ -485,13 +521,13 @@ class AuthPreferences(private val context: Context) {
     val localToolsInstallDate: Flow<Long?> = context.dataStore.data.map { it[LOCAL_TOOLS_INSTALL_DATE] }
     val localToolsVersion: Flow<String?> = context.dataStore.data.map { it[LOCAL_TOOLS_VERSION] }
     val agyBridgeHttpUrl: Flow<String> = context.dataStore.data.map { 
-        val url = it[AGY_BRIDGE_HTTP_URL]?.let(::migrateBridgeUrl) ?: DEFAULT_BRIDGE_HTTP_URL
+        val url = it[AGY_BRIDGE_HTTP_URL]?.let { raw -> migrateBridgeUrl(raw) } ?: DEFAULT_BRIDGE_HTTP_URL
         currentBridgeHttpUrl = url
         pcOverride?.bridgeUrl ?: url
     }
     val agyBridgeWsUrl: Flow<String> = agyBridgeHttpUrl.map { toWsUrl(it) }
     val agyHubUrl: Flow<String> = context.dataStore.data.map { 
-        val url = it[AGY_HUB_URL]?.let(::migrateHubUrl) ?: DEFAULT_HUB_URL
+        val url = it[AGY_HUB_URL]?.let { raw -> migrateHubUrl(raw) } ?: DEFAULT_HUB_URL
         currentHubUrl = url
         pcOverride?.hubUrl ?: url
     }
@@ -1053,6 +1089,24 @@ class AuthPreferences(private val context: Context) {
         val bridge = storedBridgeHttpUrl.trim().trimEnd('/')
         if (hub.isEmpty() || hub == defaultLocalHubUrl(!chroot)) saveAgyHubUrl(defaultLocalHubUrl(chroot))
         if (bridge.isEmpty() || bridge == defaultLocalBridgeUrl(!chroot)) saveAgyBridgeHttpUrl(defaultLocalBridgeUrl(chroot))
+    }
+
+    /**
+     * Guards side-by-side local builds (e.g. ai.antidev on 1238/1239) from targeting legacy (1234/1235) or
+     * release (1236/1237) loopback ports, which would collide with a running ai.antigem instance and fail with 401.
+     */
+    suspend fun ensureLocalPortsForBuild(chroot: Boolean) {
+        if (currentRemoteMode) return
+        val targetBridge = defaultLocalBridgeUrl(chroot)
+        val targetHub = defaultLocalHubUrl(chroot)
+        val expectedBridgePort = if (chroot) ai.antigem.BuildConfig.BRIDGE_PORT + CHROOT_PORT_OFFSET else ai.antigem.BuildConfig.BRIDGE_PORT
+        val expectedHubPort = if (chroot) ai.antigem.BuildConfig.HUB_PORT + CHROOT_PORT_OFFSET else ai.antigem.BuildConfig.HUB_PORT
+        val curBridge = storedBridgeHttpUrl.trim().trimEnd('/')
+        val curHub = storedHubUrl.trim().trimEnd('/')
+        val migratedBridge = if (curBridge.isBlank()) targetBridge else migrateBridgeUrl(curBridge, expectedBridgePort, targetBridge, isRemote = false)
+        val migratedHub = if (curHub.isBlank()) targetHub else migrateHubUrl(curHub, expectedHubPort, targetHub, isRemote = false)
+        if (migratedBridge != curBridge) saveAgyBridgeHttpUrl(migratedBridge)
+        if (migratedHub != curHub) saveAgyHubUrl(migratedHub)
     }
 
     suspend fun saveThemeMode(mode: String) {

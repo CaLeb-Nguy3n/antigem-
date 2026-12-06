@@ -190,9 +190,25 @@ android {
     signingConfigs {
         create("release") {
             storeFile = file("release.jks")
-            storePassword = "123456"
-            keyAlias = "antigem"
-            keyPassword = "123456"
+            storePassword = System.getenv("RELEASE_STORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "123456"
+            keyAlias = System.getenv("RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "antigem"
+            keyPassword = System.getenv("RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "123456"
+        }
+        // Deterministic signing config for side-by-side ai.antidev builds: prefers CI secret keystore when decoded to
+        // release.jks, else uses the committed dev-only keystore so every build updates in place without signature conflicts.
+        create("antidev") {
+            val useSecret = System.getenv("ANTIDEV_USE_SECRET_KEYSTORE") == "true" && file("release.jks").exists()
+            if (useSecret) {
+                storeFile = file("release.jks")
+                storePassword = System.getenv("RELEASE_STORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "123456"
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "antigem"
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "123456"
+            } else {
+                storeFile = file("antidev-dev.jks")
+                storePassword = "antidev123"
+                keyAlias = "antidev"
+                keyPassword = "antidev123"
+            }
         }
     }
 
@@ -205,6 +221,7 @@ android {
             buildConfigField("int", "BROWSER_MCP_PORT", "8768")
             // the Linux bridge for the Ubuntu chroot is packed (see hasChroot)
             buildConfigField("boolean", "HAS_CHROOT", "${hasChroot("debug")}")
+            signingConfig = signingConfigs.getByName("antidev")
         }
         release {
             buildConfigField("int", "BRIDGE_PORT", "1236")
@@ -304,6 +321,8 @@ dependencies {
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material.icons.extended)
+  implementation(libs.haze)
+  implementation(libs.haze.materials)
   // Tooling
   debugImplementation(libs.androidx.compose.ui.tooling)
   // Instrumented tests

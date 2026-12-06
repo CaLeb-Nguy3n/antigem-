@@ -1,4 +1,4 @@
-name: Build Liquid Glass Release APK
+name: Build Liquid Glass Side-by-Side APK (ai.antidev)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-release:
+  build-antidev:
     runs-on: ubuntu-latest
 
     steps:
@@ -33,32 +33,46 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare signing keystore
+      - name: Prepare deterministic signing keystore
         run: |
           if [ -n "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" ]; then
             echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > app/release.jks
+            echo "ANTIDEV_USE_SECRET_KEYSTORE=true" >> "$GITHUB_ENV"
+            echo "Using RELEASE_KEYSTORE_BASE64 secret for deterministic signing."
           else
-            keytool -genkeypair -v \
-              -keystore app/release.jks \
-              -storepass 123456 \
-              -alias antigem \
-              -keypass 123456 \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=AntiGem, OU=LiquidGlass, O=AntiGem, L=Local, ST=Local, C=US"
+            test -f app/antidev-dev.jks || { echo "Missing committed app/antidev-dev.jks"; exit 1; }
+            echo "ANTIDEV_USE_SECRET_KEYSTORE=false" >> "$GITHUB_ENV"
+            echo "Using fixed dev keystore app/antidev-dev.jks (no random key regeneration)."
+            keytool -list -v -keystore app/antidev-dev.jks -storepass antidev123 | grep -E "(Alias name|SHA256:)"
           fi
 
-      - name: Run LiquidGlassSurface unit tests
-        run: sh ./gradlew :app:testDebugUnitTest --tests ai.antigem.ui.components.LiquidGlassSurfaceTest
+      - name: Run Go bridge unit tests
+        working-directory: agy_ide_bridge
+        run: go test ./pkg/...
+
+      - name: Compile Debug Kotlin
+        run: sh ./gradlew :app:compileDebugKotlin -Pabi=arm64 -Pchroot=false
+
+      - name: Run unit tests (LiquidGlass, Server/Bridge, Ports)
+        run: sh ./gradlew :app:testDebugUnitTest --tests "ai.antigem.ui.components.*" --tests "ai.antigem.data.local.*" --tests "ai.antigem.data.preferences.*" -Pabi=arm64 -Pchroot=false
 
       - name: Build arm64 side-by-side APK (ai.antidev)
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: sh ./gradlew :app:assembleDebug -Pabi=arm64 -Pchroot=false
 
-      - name: Package APK output
+      - name: Package & verify APK signature
         run: |
           VERSION_NAME=$(python3 scripts/release_version.py name)
           mkdir -p output
-          cp app/build/outputs/apk/debug/antiGem-debug.apk "output/AntiGem-Dev-v${VERSION_NAME}-liquid-glass.apk"
+          OUT_APK="output/AntiGem-Dev-v${VERSION_NAME}-liquid-glass.apk"
+          APK_SRC=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)
+          test -n "$APK_SRC" || { echo "No debug APK found in app/build/outputs/apk/debug"; exit 1; }
+          cp "$APK_SRC" "$OUT_APK"
           ls -lh output/
+          keytool -printcert -jarfile "$OUT_APK" | grep -E "(Owner:|SHA256:)"
 
       - name: Upload side-by-side APK artifact
         uses: actions/upload-artifact@v4

@@ -21,6 +21,11 @@ class LiquidGlassSurfaceTest {
         val withoutWallpaper = liquidGlassBaseAlpha(isDark = false, hasWallpaper = false, apiLevel = 33)
         assertTrue("Wallpaper mode should raise opacity floor for legibility", withWallpaper > withoutWallpaper)
         assertTrue("Opacity stays bounded", withWallpaper <= 0.96f)
+
+        val realBlurAlpha = liquidGlassBackdropTintAlpha(isDark = true, hasWallpaper = false, hasRealBlur = true, apiLevel = 34)
+        val fallbackAlpha = liquidGlassBackdropTintAlpha(isDark = true, hasWallpaper = false, hasRealBlur = false, apiLevel = 29)
+        assertTrue("Real backdrop blur tint should be more translucent than opaque fallback", realBlurAlpha < fallbackAlpha)
+        assertTrue("Real backdrop blur tint should remain readable (>= 0.50f)", realBlurAlpha >= 0.50f)
     }
 
     @Test

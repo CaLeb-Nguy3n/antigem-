@@ -48,6 +48,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"gemini-server/pkg/config"
 	"gemini-server/pkg/security"
 )
 
@@ -107,11 +108,7 @@ func NewWebProxy(dir string) *WebProxy {
 
 // DefaultWebProxyDir is the bridge's private folder (where the security token lives too).
 func DefaultWebProxyDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		home = "/data/data/com.termux/files/home"
-	}
-	return filepath.Join(home, ".antigem_bridge")
+	return filepath.Join(config.TermuxHomeDir(), ".antigem_bridge")
 }
 
 // Attach links the hub manager and starts the proxy when browser access was left on.

@@ -27,6 +27,30 @@ sealed class LocalServerStatus {
     data class Error(val message: String) : LocalServerStatus()
 }
 
+enum class BridgeFailureReason {
+    BOOTSTRAP_NOT_INSTALLED,
+    BRIDGE_BINARY_MISSING,
+    PORT_CONFLICT_OR_AUTH,
+    BRIDGE_EXITED,
+    HEALTHCHECK_TIMEOUT,
+    CHROOT_ERROR,
+    UNKNOWN
+}
+
+data class LocalBridgeDiagnostic(
+    val reason: BridgeFailureReason,
+    val title: String,
+    val detail: String,
+    val bridgeUrl: String,
+    val expectedPort: Int
+)
+
+private enum class LocalBridgeProbe {
+    HEALTHY,
+    AUTH_MISMATCH_401,
+    UNREACHABLE
+}
+
 object LocalServerManager {
 
     private const val TAG = "LocalServerManager"
@@ -34,9 +58,29 @@ object LocalServerManager {
     private val _status = MutableStateFlow<LocalServerStatus>(LocalServerStatus.Idle)
     val status: StateFlow<LocalServerStatus> = _status.asStateFlow()
 
+    private val _diagnostic = MutableStateFlow<LocalBridgeDiagnostic?>(null)
+    val diagnostic: StateFlow<LocalBridgeDiagnostic?> = _diagnostic.asStateFlow()
+
     /** The SSH-managed remote server reports through the same status flow, so the existing UI needs no change. */
     internal fun publishRemoteStatus(status: LocalServerStatus) {
         _status.value = status
+    }
+
+    internal fun bridgeRetryBackoffMs(attempt: Int): Long = when {
+        attempt <= 0 -> 1_000L
+        attempt == 1 -> 2_200L
+        else -> 4_000L
+    }
+
+    internal fun relocateHelperScriptContent(content: String, packageName: String): String {
+        if (packageName.isBlank() || packageName == "ai.antigem") return content
+        return content
+            .replace("/data/data/ai.antigem/", "/data/data/$packageName/")
+            .replace("/data/user/0/ai.antigem/", "/data/user/0/$packageName/")
+    }
+
+    fun clearDiagnostic() {
+        _diagnostic.value = null
     }
 
     private val _serverSession = MutableStateFlow<LocalPtySession?>(null)
@@ -81,20 +125,33 @@ object LocalServerManager {
         assetName: String,
         targetFileName: String = assetName
     ) {
+        if (!binDir.exists()) binDir.mkdirs()
         val targetFile = File(binDir, targetFileName)
+        val tempFile = File(binDir, "$targetFileName.tmp")
         openBinAsset(context, assetName).use { input ->
-            val tempFile = File(binDir, "$targetFileName.tmp")
-            tempFile.outputStream().use { output ->
-                input.copyTo(output)
+            if (targetFileName in BUNDLED_SCRIPTS || assetName in BUNDLED_SCRIPTS) {
+                val relocated = relocateHelperScriptContent(input.readBytes().toString(Charsets.UTF_8), context.packageName)
+                tempFile.writeText(relocated, Charsets.UTF_8)
+            } else {
+                tempFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
             }
-            tempFile.setExecutable(true, false)
-            tempFile.setReadable(true, false)
-            if (targetFile.exists()) {
-                targetFile.delete()
-            }
-            tempFile.renameTo(targetFile)
-            targetFile.setExecutable(true, false)
-            targetFile.setReadable(true, false)
+        }
+        tempFile.setExecutable(true, false)
+        tempFile.setReadable(true, false)
+        if (targetFile.exists()) {
+            targetFile.delete()
+        }
+        val renamed = tempFile.renameTo(targetFile)
+        if (!renamed) {
+            tempFile.copyTo(targetFile, overwrite = true)
+            tempFile.delete()
+        }
+        targetFile.setExecutable(true, false)
+        targetFile.setReadable(true, false)
+        if (!targetFile.isFile || targetFile.length() <= 0L) {
+            throw IllegalStateException("Extracted $targetFileName is missing or empty at ${targetFile.absolutePath}")
         }
     }
 
@@ -109,7 +166,8 @@ object LocalServerManager {
     internal fun ensureBundledScript(context: Context, name: String) {
         if (name !in BUNDLED_SCRIPTS) return
         try {
-            val bytes = openBinAsset(context, name).use { it.readBytes() }
+            val raw = openBinAsset(context, name).use { it.readBytes() }.toString(Charsets.UTF_8)
+            val bytes = relocateHelperScriptContent(raw, context.packageName).toByteArray(Charsets.UTF_8)
             val binDir = LocalEnvironmentManager.getBinDir(context)
             val target = File(binDir, name)
             if (target.isFile && target.length() == bytes.size.toLong() && target.readBytes().contentEquals(bytes)) return
@@ -244,19 +302,39 @@ object LocalServerManager {
         val bridgeCmd = if (isChroot) {
             authPrefs.getChrootBridgeBinSync().trim().ifBlank { ChrootManager.BRIDGE_IN_CHROOT }
         } else {
-            authPrefs.getAgyBridgeBinaryPathSync().trim().ifBlank { AuthPreferences.DEFAULT_BRIDGE_BINARY_PATH }
+            val configured = authPrefs.getAgyBridgeBinaryPathSync().trim()
+            if (configured.isBlank() || configured == AuthPreferences.DEFAULT_BRIDGE_BINARY_PATH) {
+                val binBridge = File(LocalEnvironmentManager.getBinDir(context), "agy_ide_bridge")
+                if (binBridge.isFile) binBridge.absolutePath else AuthPreferences.DEFAULT_BRIDGE_BINARY_PATH
+            } else {
+                configured
+            }
         }
         val agyCmd = if (isChroot) authPrefs.getChrootAgyBinSync().trim().ifBlank { ai.antigem.data.remote.RemoteServerManager.DEFAULT_AGY_BIN }
             else authPrefs.getAgyBinaryPathSync().trim().ifBlank { AuthPreferences.DEFAULT_AGY_BINARY_PATH }
 
         val token = authPrefs.getSecurityTokenSync()
+        val bridgeUrl = AuthPreferences.currentBridgeHttpUrl
+        val hubUrl = AuthPreferences.currentHubUrl
         val bridgePort = try {
-            java.net.URI(AuthPreferences.currentBridgeHttpUrl).port.takeIf { it > 0 } ?: ai.antigem.BuildConfig.BRIDGE_PORT
+            val parsed = java.net.URI(bridgeUrl).port.takeIf { it > 0 } ?: ai.antigem.BuildConfig.BRIDGE_PORT
+            if (!AuthPreferences.currentRemoteMode && !isChroot &&
+                ai.antigem.BuildConfig.BRIDGE_PORT != AuthPreferences.RELEASE_BRIDGE_PORT &&
+                AuthPreferences.isConflictingLoopbackPort(bridgeUrl, ai.antigem.BuildConfig.BRIDGE_PORT, setOf(AuthPreferences.RELEASE_BRIDGE_PORT))
+            ) {
+                ai.antigem.BuildConfig.BRIDGE_PORT
+            } else parsed
         } catch (_: Exception) {
             ai.antigem.BuildConfig.BRIDGE_PORT
         }
         val hubPort = try {
-            java.net.URI(AuthPreferences.currentHubUrl).port.takeIf { it > 0 } ?: ai.antigem.BuildConfig.HUB_PORT
+            val parsed = java.net.URI(hubUrl).port.takeIf { it > 0 } ?: ai.antigem.BuildConfig.HUB_PORT
+            if (!AuthPreferences.currentRemoteMode && !isChroot &&
+                ai.antigem.BuildConfig.HUB_PORT != AuthPreferences.RELEASE_HUB_PORT &&
+                AuthPreferences.isConflictingLoopbackPort(hubUrl, ai.antigem.BuildConfig.HUB_PORT, setOf(AuthPreferences.RELEASE_HUB_PORT))
+            ) {
+                ai.antigem.BuildConfig.HUB_PORT
+            } else parsed
         } catch (_: Exception) {
             ai.antigem.BuildConfig.HUB_PORT
         }
@@ -396,13 +474,125 @@ object LocalServerManager {
         }
     }
 
+    private fun probeLocalBridge(bridgeUrl: String): LocalBridgeProbe {
+        val base = bridgeUrl.trimEnd('/')
+        return try {
+            val healthReq = Request.Builder().url("$base/api/health").get().build()
+            val healthOk = AgyBridgeService.instance.fastClient.newCall(healthReq).execute().use { it.isSuccessful }
+            if (!healthOk) return LocalBridgeProbe.UNREACHABLE
+            val statusReq = Request.Builder().url("$base/api/status").get().build()
+            AgyBridgeService.instance.fastClient.newCall(statusReq).execute().use { resp ->
+                when {
+                    resp.isSuccessful -> LocalBridgeProbe.HEALTHY
+                    resp.code == 401 || resp.code == 403 -> LocalBridgeProbe.AUTH_MISMATCH_401
+                    else -> LocalBridgeProbe.UNREACHABLE
+                }
+            }
+        } catch (_: Exception) {
+            LocalBridgeProbe.UNREACHABLE
+        }
+    }
+
+    private fun extractRecentTranscript(session: LocalPtySession?): String {
+        val raw = runCatching {
+            session?.terminalSession?.emulator?.screen?.getTranscriptText()
+        }.getOrNull().orEmpty()
+        return raw.lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .takeLast(3)
+            .joinToString(" | ")
+            .take(220)
+    }
+
+    private fun expectedLocalBridgePort(): Int = try {
+        java.net.URI(AuthPreferences.currentBridgeHttpUrl).port.takeIf { it > 0 } ?: ai.antigem.BuildConfig.BRIDGE_PORT
+    } catch (_: Exception) {
+        ai.antigem.BuildConfig.BRIDGE_PORT
+    }
+
+    /**
+     * Classifies why the local bridge is currently unreachable so the UI can show a real cause
+     * instead of a generic "offline" message. Safe to call off the main thread.
+     */
+    suspend fun refreshDiagnosticIfOffline(context: Context) = withContext(Dispatchers.IO) {
+        if (AuthPreferences.currentRemoteMode) return@withContext
+        val appContext = context.applicationContext
+        val bridgeUrl = AuthPreferences.currentBridgeHttpUrl
+        val port = expectedLocalBridgePort()
+
+        if (!ChrootManager.isActive(appContext) && !LocalEnvironmentManager.isInstalled(appContext)) {
+            _diagnostic.value = LocalBridgeDiagnostic(
+                reason = BridgeFailureReason.BOOTSTRAP_NOT_INSTALLED,
+                title = "Local environment not installed",
+                detail = "This build (${appContext.packageName}) needs its Termux runtime installed before the local server can start on port $port.",
+                bridgeUrl = bridgeUrl,
+                expectedPort = port
+            )
+            return@withContext
+        }
+
+        when (probeLocalBridge(bridgeUrl)) {
+            LocalBridgeProbe.HEALTHY -> {
+                _diagnostic.value = null
+                return@withContext
+            }
+            LocalBridgeProbe.AUTH_MISMATCH_401 -> {
+                _diagnostic.value = LocalBridgeDiagnostic(
+                    reason = BridgeFailureReason.PORT_CONFLICT_OR_AUTH,
+                    title = "Port $port conflict or token mismatch",
+                    detail = "Another AntiGem instance is answering on $bridgeUrl with a different security token. Tap Restart Bridge to reset ports for ${appContext.packageName}.",
+                    bridgeUrl = bridgeUrl,
+                    expectedPort = port
+                )
+                return@withContext
+            }
+            LocalBridgeProbe.UNREACHABLE -> Unit
+        }
+
+        if (!ChrootManager.isActive(appContext)) {
+            val binBridge = File(LocalEnvironmentManager.getBinDir(appContext), "agy_ide_bridge")
+            if (!binBridge.isFile || !binBridge.canExecute()) {
+                _diagnostic.value = LocalBridgeDiagnostic(
+                    reason = BridgeFailureReason.BRIDGE_BINARY_MISSING,
+                    title = "Bridge binary missing",
+                    detail = "Expected executable at ${binBridge.absolutePath}. Tap Restart Bridge to re-extract and launch on port $port.",
+                    bridgeUrl = bridgeUrl,
+                    expectedPort = port
+                )
+                return@withContext
+            }
+        }
+
+        // Preserve a more specific startup diagnostic if we already captured one
+        if (_diagnostic.value == null) {
+            val recent = extractRecentTranscript(_serverSession.value)
+            val detail = if (recent.isNotBlank()) {
+                "Local bridge is not listening on $bridgeUrl. Last log: $recent"
+            } else {
+                "Local bridge is not listening on $bridgeUrl (port $port). Tap Restart Bridge to start it."
+            }
+            _diagnostic.value = LocalBridgeDiagnostic(
+                reason = BridgeFailureReason.BRIDGE_EXITED,
+                title = "Local bridge is offline",
+                detail = detail,
+                bridgeUrl = bridgeUrl,
+                expectedPort = port
+            )
+        }
+    }
+
     private suspend fun startServerInternal(context: Context, forceRestart: Boolean) {
+        val appContext = context.applicationContext
         val current = _status.value
         var existingSession = _serverSession.value
 
         if (!forceRestart && existingSession != null && !existingSession.isExited.value && (current is LocalServerStatus.Running || current is LocalServerStatus.Starting)) {
-            Log.d(TAG, "[ServerManager] Server session already running, skipping start")
-            return
+            val probe = probeLocalBridge(AuthPreferences.currentBridgeHttpUrl)
+            if (probe == LocalBridgeProbe.HEALTHY || current is LocalServerStatus.Starting) {
+                Log.d(TAG, "[ServerManager] Server session already running/starting, skipping start")
+                return
+            }
         }
 
         // a restart always starts the bridge in a new session (see retireServerSession)
@@ -411,18 +601,51 @@ object LocalServerManager {
             existingSession = null
         }
 
-        if (!LocalEnvironmentManager.isInstalled(context)) {
-            Log.d(TAG, "[ServerManager] Bootstrap not installed, skipping server start")
+        val isChroot = ChrootManager.isActive(appContext)
+        AuthPreferences(appContext).ensureLocalPortsForBuild(chroot = isChroot)
+
+        val bridgeUrl = AuthPreferences.currentBridgeHttpUrl
+        val port = expectedLocalBridgePort()
+
+        if (!isChroot && !LocalEnvironmentManager.isInstalled(appContext)) {
+            Log.w(TAG, "[ServerManager] Bootstrap not installed for ${appContext.packageName}, cannot start local bridge")
+            _diagnostic.value = LocalBridgeDiagnostic(
+                reason = BridgeFailureReason.BOOTSTRAP_NOT_INSTALLED,
+                title = "Local environment not installed",
+                detail = "Install the built-in Linux runtime for ${appContext.packageName} first so the bridge can start on port $port.",
+                bridgeUrl = bridgeUrl,
+                expectedPort = port
+            )
+            _status.value = LocalServerStatus.Stopped(exitCode = null)
             return
         }
 
-        val appContext = context.applicationContext
-        if (ChrootManager.isActive(appContext)) {
+        if (isChroot) {
             startChrootServer(appContext, forceRestart, existingSession)
             return
         }
 
+        _diagnostic.value = null
         ensureBridgeBinary(appContext)
+        val bridgeFile = File(LocalEnvironmentManager.getBinDir(appContext), "agy_ide_bridge")
+        if (!bridgeFile.isFile || !bridgeFile.canExecute()) {
+            // Retry unpack once directly before failing
+            runCatching { extractAssetToBin(appContext, LocalEnvironmentManager.getBinDir(appContext), BRIDGE_ASSET, "agy_ide_bridge") }
+        }
+        if (!bridgeFile.isFile || !bridgeFile.canExecute()) {
+            val msg = "Bridge binary missing or not executable at ${bridgeFile.absolutePath}"
+            Log.e(TAG, "[ServerManager] $msg")
+            _diagnostic.value = LocalBridgeDiagnostic(
+                reason = BridgeFailureReason.BRIDGE_BINARY_MISSING,
+                title = "Bridge binary unavailable",
+                detail = msg,
+                bridgeUrl = bridgeUrl,
+                expectedPort = port
+            )
+            _status.value = LocalServerStatus.Error(msg)
+            return
+        }
+
         // the bridge starts Claude Code through the app's launcher (--claude-bin)
         LocalEnvironmentManager.ensureGlibcEnvironment(appContext)
         LocalEnvironmentManager.ensureClaudeWrapper(appContext)
@@ -438,50 +661,158 @@ object LocalServerManager {
 
         val command = resolveServerCommand(appContext)
         if (command == null) {
-            Log.d(TAG, "[ServerManager] No start or server executable found in home directory")
+            val msg = "No server command resolved for ${appContext.packageName}"
+            Log.e(TAG, "[ServerManager] $msg")
+            _diagnostic.value = LocalBridgeDiagnostic(
+                reason = BridgeFailureReason.BRIDGE_BINARY_MISSING,
+                title = "Server command missing",
+                detail = msg,
+                bridgeUrl = bridgeUrl,
+                expectedPort = port
+            )
+            _status.value = LocalServerStatus.Error(msg)
             return
         }
 
         _status.value = LocalServerStatus.Starting
 
-        // If a persistent terminal session is already alive, reuse it and execute command inside it
-        if (existingSession != null && !existingSession.isExited.value) {
-            Log.d(TAG, "[ServerManager] Reusing active persistent terminal session to launch: $command")
-            existingSession.write("\u0003")
-            delay(150)
-            existingSession.write("cd \$HOME && $command\n")
-            _status.value = LocalServerStatus.Running()
-            return
+        // Check if a bridge is already answering on this loopback port before spawning another
+        when (probeLocalBridge(bridgeUrl)) {
+            LocalBridgeProbe.HEALTHY -> if (!forceRestart) {
+                Log.d(TAG, "[ServerManager] Reusing healthy local bridge already listening on $bridgeUrl")
+                _diagnostic.value = null
+                _status.value = LocalServerStatus.Running()
+                return
+            }
+            LocalBridgeProbe.AUTH_MISMATCH_401 -> {
+                val msg = "Port $port is occupied by another instance with a different security token ($bridgeUrl)"
+                Log.e(TAG, "[ServerManager] $msg")
+                _diagnostic.value = LocalBridgeDiagnostic(
+                    reason = BridgeFailureReason.PORT_CONFLICT_OR_AUTH,
+                    title = "Port $port conflict or token mismatch",
+                    detail = msg,
+                    bridgeUrl = bridgeUrl,
+                    expectedPort = port
+                )
+                _status.value = LocalServerStatus.Error(msg)
+                return
+            }
+            LocalBridgeProbe.UNREACHABLE -> Unit
         }
 
-        Log.d(
-            TAG,
-            "[ServerManager] Spawning dedicated persistent terminal session for server runner with initialCommand: $command"
-        )
+        // Launch with up to 3 attempts and exponential backoff, verifying /api/health before marking Running
+        var lastReason = BridgeFailureReason.HEALTHCHECK_TIMEOUT
+        var lastDetail = "Timed out waiting for bridge healthcheck on $bridgeUrl"
+        val maxAttempts = 3
 
-        val session = withContext(Dispatchers.Main) {
-            LocalPtySession(
-                id = "server-runner-pty",
-                initialTitle = "Server Runner",
-                context = appContext,
-                isSsh = false,
-                initialCommand = command,
-                initialCols = 80,
-                initialRows = 24
-            )
-        }
+        for (attempt in 0 until maxAttempts) {
+            if (existingSession != null && !existingSession.isExited.value && attempt == 0) {
+                Log.d(TAG, "[ServerManager] Reusing active persistent terminal session to launch: $command")
+                existingSession.write("\u0003")
+                delay(150)
+                existingSession.write("cd \$HOME && $command\n")
+            } else {
+                existingSession?.let { runCatching { it.close() } }
+                Log.d(
+                    TAG,
+                    "[ServerManager] Attempt ${attempt + 1}/$maxAttempts: spawning server runner PTY for $bridgeUrl"
+                )
+                existingSession = withContext(Dispatchers.Main) {
+                    LocalPtySession(
+                        id = "server-runner-pty",
+                        initialTitle = "Server Runner",
+                        context = appContext,
+                        isSsh = false,
+                        initialCommand = command,
+                        initialCols = 80,
+                        initialRows = 24
+                    )
+                }
+                _serverSession.value = existingSession
+            }
 
-        _serverSession.value = session
-        _status.value = LocalServerStatus.Running()
+            val session = existingSession!!
+            var probeResult = LocalBridgeProbe.UNREACHABLE
+            val deadline = System.currentTimeMillis() + 10_000L
+            while (System.currentTimeMillis() < deadline && !session.isExited.value) {
+                probeResult = probeLocalBridge(bridgeUrl)
+                if (probeResult == LocalBridgeProbe.HEALTHY || probeResult == LocalBridgeProbe.AUTH_MISMATCH_401) {
+                    break
+                }
+                delay(250)
+            }
 
-        exitObserverJob?.cancel()
-        exitObserverJob = managerScope.launch {
-            session.isExited.collect { isExited ->
-                if (isExited) {
-                    _status.value = LocalServerStatus.Stopped(exitCode = 0)
+            when (probeResult) {
+                LocalBridgeProbe.HEALTHY -> {
+                    _diagnostic.value = null
+                    _status.value = LocalServerStatus.Running()
+                    exitObserverJob?.cancel()
+                    exitObserverJob = managerScope.launch {
+                        session.isExited.collect { isExited ->
+                            if (isExited) {
+                                val tail = extractRecentTranscript(session)
+                                _status.value = LocalServerStatus.Stopped(exitCode = 0)
+                                _diagnostic.value = LocalBridgeDiagnostic(
+                                    reason = BridgeFailureReason.BRIDGE_EXITED,
+                                    title = "Local bridge stopped",
+                                    detail = if (tail.isNotBlank()) "Bridge process exited on port $port. $tail" else "Bridge process exited on port $port.",
+                                    bridgeUrl = bridgeUrl,
+                                    expectedPort = port
+                                )
+                            }
+                        }
+                    }
+                    return
+                }
+                LocalBridgeProbe.AUTH_MISMATCH_401 -> {
+                    val msg = "Port $port answered HTTP 401/403 (another AntiGem build or stale token on $bridgeUrl)"
+                    Log.e(TAG, "[ServerManager] $msg")
+                    runCatching { session.close() }
+                    _diagnostic.value = LocalBridgeDiagnostic(
+                        reason = BridgeFailureReason.PORT_CONFLICT_OR_AUTH,
+                        title = "Port $port conflict or token mismatch",
+                        detail = msg,
+                        bridgeUrl = bridgeUrl,
+                        expectedPort = port
+                    )
+                    _status.value = LocalServerStatus.Error(msg)
+                    return
+                }
+                LocalBridgeProbe.UNREACHABLE -> {
+                    val recent = extractRecentTranscript(session)
+                    if (session.isExited.value) {
+                        lastReason = BridgeFailureReason.BRIDGE_EXITED
+                        lastDetail = if (recent.isNotBlank()) {
+                            "Bridge exited during startup (port $port): $recent"
+                        } else {
+                            "Bridge exited immediately during startup on port $port."
+                        }
+                    } else {
+                        lastReason = BridgeFailureReason.HEALTHCHECK_TIMEOUT
+                        lastDetail = if (recent.isNotBlank()) {
+                            "Bridge did not answer /api/health on $bridgeUrl within 10s. Log: $recent"
+                        } else {
+                            "Bridge did not answer /api/health on $bridgeUrl within 10s."
+                        }
+                    }
+                    Log.w(TAG, "[ServerManager] Attempt ${attempt + 1}/$maxAttempts failed: $lastDetail")
+                    if (attempt < maxAttempts - 1) {
+                        runCatching { session.close() }
+                        existingSession = null
+                        delay(bridgeRetryBackoffMs(attempt))
+                    }
                 }
             }
         }
+
+        _diagnostic.value = LocalBridgeDiagnostic(
+            reason = lastReason,
+            title = if (lastReason == BridgeFailureReason.BRIDGE_EXITED) "Bridge exited on startup" else "Bridge healthcheck timed out",
+            detail = lastDetail,
+            bridgeUrl = bridgeUrl,
+            expectedPort = port
+        )
+        _status.value = LocalServerStatus.Error(lastDetail)
     }
 
     /** In the Ubuntu chroot the bridge runs detached; the server session only follows its log. */

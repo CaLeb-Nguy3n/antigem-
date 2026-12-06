@@ -1,35 +1,56 @@
 package ai.antigem.ui.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.AlternateEmail
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.DataUsage
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,15 +63,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ai.antigem.data.files.ExplorerEntry
+import ai.antigem.data.files.FileExplorerApi
 import ai.antigem.data.remote.AgyHubClient
 import ai.antigem.domain.model.AgentKind
 import ai.antigem.domain.model.AiModel
+import ai.antigem.domain.model.ThinkingLevel
+import ai.antigem.domain.model.ThinkingPreference
 import ai.antigem.i18n.L
 import ai.antigem.theme.AppColors
+import ai.antigem.theme.ClaudeTerracotta
 import ai.antigem.theme.QuotaGreen
 import ai.antigem.ui.claude.ClaudePickerSheet
 import ai.antigem.ui.claude.ControlChip
@@ -58,7 +87,9 @@ import ai.antigem.ui.claude.PickerOption
 import ai.antigem.ui.claude.UsageBar
 import ai.antigem.ui.claude.usageColor
 import ai.antigem.ui.components.AgyAccent
+import ai.antigem.ui.components.LocalChatWorkspace
 import exa.language_server_pb.ContextWindowUsage
+import kotlinx.coroutines.delay
 
 /** Antigravity's command permission presets, as Settings → Commands & Permissions sets them. */
 private enum class AgyPreset { DEFAULT, FULL_MACHINE, TURBO, CUSTOM }
@@ -145,13 +176,20 @@ fun AgyControlsStrip(
     hubOnline: Boolean,
     onOpenPermissionSettings: () -> Unit,
     onCompact: (() -> Unit)?,
+    onOpenModelSelector: (() -> Unit)? = null,
+    onAttachContextPath: ((String) -> Unit)? = null,
+    artifactCount: Int = 0,
+    onOpenArtifacts: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val security by viewModel.globalSecuritySettings.collectAsState()
     val projects by viewModel.projectsList.collectAsState()
     val models by viewModel.enabledModels.collectAsState()
     val selectedId by viewModel.selectedModelId.collectAsState()
+    val thinkingPref by viewModel.thinkingPreference.collectAsState()
     val context by viewModel.agyBackend.contextUsage.collectAsState()
+    val isCompacting by viewModel.agyBackend.isCompacting.collectAsState()
+    val workspacePath = LocalChatWorkspace.current
     // the presets are the hub's settings: read here once the hub answers (the Settings page reads them again when it
     // opens). A hub that just started can miss the first read, so it is tried a few times.
     LaunchedEffect(hubOnline) {
@@ -164,6 +202,8 @@ fun AgyControlsStrip(
     }
     var presetSheet by remember { mutableStateOf(false) }
     var levelSheet by remember { mutableStateOf(false) }
+    var modeSheet by remember { mutableStateOf(false) }
+    var contextAttachSheet by remember { mutableStateOf(false) }
     var contextDialog by remember { mutableStateOf(false) }
     var browserDialog by remember { mutableStateOf(false) }
 
@@ -179,20 +219,25 @@ fun AgyControlsStrip(
     ai.antigem.ui.agents.AgyUpdateDialog(hubOnline) { viewModel.requestSettingsSection("AGY_CLI") }
     // Browser chip: agy's own web page for local chats (a cloud chat runs in Google's cloud)
     val browserChip = !isCloud
-    if (preset == null && (model == null || levels.size < 2) && usage == null && !browserChip && !PromptNav.available) return
+    val showContextAttach = onAttachContextPath != null && !isCloud && !workspacePath.isNullOrBlank()
+    if (preset == null && model == null && usage == null && !browserChip && !showContextAttach && artifactCount == 0 && !PromptNav.available) return
 
     Row(
         modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        preset?.let { p ->
+        if (model != null && onOpenModelSelector != null) {
+            val shortModel = remember(model.baseName, model.displayName) {
+                val raw = model.baseName.ifBlank { model.displayName }
+                if (raw.length > 18) raw.take(17) + "…" else raw
+            }
             ControlChip(
-                text = presetLabel(p),
-                icon = presetIcon(p),
-                color = presetColor(p),
-                highlighted = p != AgyPreset.DEFAULT,
-                onClick = { presetSheet = true }
+                text = shortModel,
+                icon = Icons.Outlined.AutoAwesome,
+                color = AgyAccent,
+                highlighted = false,
+                onClick = onOpenModelSelector
             )
         }
         if (model != null && levels.size > 1) {
@@ -203,14 +248,67 @@ fun AgyControlsStrip(
                 highlighted = true,
                 onClick = { levelSheet = true }
             )
+        } else if (model != null) {
+            val modeLabel = when (thinkingPref.level) {
+                ThinkingLevel.OFF -> "Fast"
+                ThinkingLevel.LOW -> "Light"
+                ThinkingLevel.MEDIUM -> "Planning"
+                ThinkingLevel.HIGH -> "Deep"
+                ThinkingLevel.CUSTOM -> "Think ${tokens(thinkingPref.activeTokens)}"
+            }
+            ControlChip(
+                text = modeLabel,
+                icon = Icons.Outlined.Psychology,
+                color = if (thinkingPref.isEnabled) AgyAccent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                highlighted = thinkingPref.isEnabled,
+                onClick = { modeSheet = true }
+            )
+        }
+        if (showContextAttach) {
+            ControlChip(
+                text = "@ Context",
+                icon = Icons.Outlined.AlternateEmail,
+                color = ClaudeTerracotta,
+                highlighted = false,
+                onClick = { contextAttachSheet = true }
+            )
         }
         usage?.let { u ->
-            val fraction = u.estimated_tokens_used.toDouble() / maxTokens
+            val fraction = if (maxTokens > 0) u.estimated_tokens_used.toDouble() / maxTokens else 0.0
+            val pct = (fraction * 100).toInt().coerceIn(0, 100)
             ControlChip(
-                text = L.chat.agyChatControls.contextPercent((fraction * 100).toInt()),
+                text = "${tokens(u.estimated_tokens_used)} · $pct%",
                 icon = Icons.Outlined.DataUsage,
                 color = usageColor(fraction),
+                highlighted = fraction >= 0.70,
                 onClick = { contextDialog = true }
+            )
+            if ((fraction >= 0.70 || isCompacting) && onCompact != null) {
+                ControlChip(
+                    text = if (isCompacting) "Compacting…" else "/compact",
+                    icon = Icons.Outlined.Compress,
+                    color = if (fraction >= 0.85) AppColors.danger else AppColors.warning,
+                    highlighted = true,
+                    onClick = { if (!isCompacting) onCompact() }
+                )
+            }
+        }
+        if (artifactCount > 0 && onOpenArtifacts != null) {
+            ControlChip(
+                text = "Artifacts ($artifactCount)",
+                icon = Icons.Outlined.Layers,
+                color = ClaudeTerracotta,
+                highlighted = true,
+                onClick = onOpenArtifacts
+            )
+        }
+        preset?.let { p ->
+            ControlChip(
+                text = presetLabel(p),
+                icon = presetIcon(p),
+                color = presetColor(p),
+                highlighted = p != AgyPreset.DEFAULT,
+                onClick = { presetSheet = true }
             )
         }
         if (browserChip) {
@@ -222,6 +320,45 @@ fun AgyControlsStrip(
             )
         }
         PromptsChip()
+    }
+
+    if (modeSheet) {
+        ClaudePickerSheet(
+            title = "Mode & Thinking Effort",
+            subtitle = "Choose between fast responses or deeper step-by-step planning",
+            onDismiss = { modeSheet = false },
+            agent = AgentKind.AGY
+        ) {
+            val options = listOf(
+                Triple(ThinkingLevel.OFF, "Fast", "Direct answers with minimal latency"),
+                Triple(ThinkingLevel.LOW, "Light", "Brief reasoning pass (1k thinking tokens)"),
+                Triple(ThinkingLevel.MEDIUM, "Planning", "Balanced architectural planning (4k tokens)"),
+                Triple(ThinkingLevel.HIGH, "Deep", "Maximum depth for complex refactors (8k tokens)")
+            )
+            options.forEach { (lvl, title, desc) ->
+                PickerOption(
+                    title = title,
+                    description = desc,
+                    color = AgyAccent,
+                    selected = thinkingPref.level == lvl,
+                    icon = Icons.Outlined.Psychology,
+                    onClick = {
+                        modeSheet = false
+                        viewModel.setThinkingPreference(ThinkingPreference(level = lvl))
+                    }
+                )
+            }
+        }
+    }
+
+    if (contextAttachSheet && !workspacePath.isNullOrBlank() && onAttachContextPath != null) {
+        WorkspaceContextAttachSheet(
+            workspaceRoot = workspacePath,
+            onAttach = { relPath ->
+                onAttachContextPath(relPath)
+            },
+            onDismiss = { contextAttachSheet = false }
+        )
     }
 
     if (presetSheet) {
@@ -368,5 +505,204 @@ private fun TokenRow(name: String, count: Int, nested: Boolean) {
     ) {
         Text(name, fontSize = if (nested) 12.sp else 12.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (nested) 0.75f else 1f))
         Text(tokens(count), fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+    }
+}
+
+/**
+ * Mobile-friendly workspace @file / @folder picker sheet for attaching code context into the prompt.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WorkspaceContextAttachSheet(
+    workspaceRoot: String,
+    onAttach: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val rootClean = remember(workspaceRoot) { workspaceRoot.trimEnd('/') }
+    var currentDir by remember(rootClean) { mutableStateOf(rootClean) }
+    var searchQuery by remember { mutableStateOf("") }
+    var entries by remember { mutableStateOf<List<ExplorerEntry>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(currentDir, searchQuery) {
+        loading = true
+        errorText = null
+        val q = searchQuery.trim()
+        if (q.isNotEmpty()) {
+            delay(200)
+            entries = FileExplorerApi.searchFileNames(rootClean, q, limit = 40, filesOnly = false).distinctBy { it.path }
+            loading = false
+        } else {
+            val res = FileExplorerApi.list(currentDir)
+            res.fold(
+                onSuccess = { listing ->
+                    entries = listing.entries.sortedWith(compareByDescending<ExplorerEntry> { it.isDir }.thenBy { it.name.lowercase() })
+                },
+                onFailure = { err ->
+                    entries = emptyList()
+                    errorText = err.message ?: "Unable to browse workspace"
+                }
+            )
+            loading = false
+        }
+    }
+
+    fun relativePathOf(fullPath: String): String =
+        if (rootClean.isNotEmpty() && fullPath.startsWith("$rootClean/")) fullPath.removePrefix("$rootClean/") else fullPath
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (searchQuery.isBlank() && currentDir != rootClean) {
+                    IconButton(
+                        onClick = {
+                            val parent = currentDir.substringBeforeLast('/', rootClean)
+                            currentDir = if (parent.startsWith(rootClean)) parent else rootClean
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = L.common.back, modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Attach Workspace Context",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = relativePathOf(currentDir).ifBlank { rootClean.substringAfterLast('/') },
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (currentDir != rootClean) {
+                    TextButton(onClick = {
+                        onAttach(relativePathOf(currentDir))
+                        onDismiss()
+                    }) {
+                        Text("Attach folder", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = ClaudeTerracotta)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search files or folders…", fontSize = 13.5.sp) },
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            when {
+                loading -> Box(
+                    modifier = Modifier.fillMaxWidth().height(180.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = ClaudeTerracotta)
+                }
+                errorText != null -> Box(
+                    modifier = Modifier.fillMaxWidth().height(120.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(errorText ?: "", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                }
+                entries.isEmpty() -> Box(
+                    modifier = Modifier.fillMaxWidth().height(120.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("No matching files found", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(entries, key = { it.path }) { entry ->
+                        val rel = relativePathOf(entry.path)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(role = Role.Button) {
+                                    if (entry.isDir && searchQuery.isBlank()) {
+                                        currentDir = entry.path
+                                    } else {
+                                        onAttach(rel)
+                                        onDismiss()
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (entry.isDir) Icons.Outlined.Folder else Icons.Outlined.Description,
+                                contentDescription = null,
+                                tint = if (entry.isDir) ClaudeTerracotta else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = entry.name,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (rel != entry.name) {
+                                    Text(
+                                        text = rel,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (entry.isDir) {
+                                TextButton(
+                                    onClick = {
+                                        onAttach(rel)
+                                        onDismiss()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text("+ @", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = ClaudeTerracotta)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

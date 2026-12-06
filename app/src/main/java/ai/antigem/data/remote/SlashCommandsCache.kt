@@ -55,7 +55,25 @@ object SlashCommandsCache {
     private val appItems
         get() = listOf(SlashCommandItem(APP_CONTEXT, "/$APP_CONTEXT", L.remote.slashCommandsCache.contextWindowUsageWhatFills, "app"))
 
-    private val _commands = MutableStateFlow(appItems)
+    /** Antigravity Desktop built-in slash commands, merged without duplicating hub-supplied commands. */
+    internal val desktopCommands: List<SlashCommandItem> = listOf(
+        SlashCommandItem("plan", "/plan", "Design a structured step-by-step plan before editing", "command"),
+        SlashCommandItem("boost", "/boost", "Deep reasoning, multi-angle analysis, and rigorous verification", "command"),
+        SlashCommandItem("goal", "/goal", "Run autonomously until the full objective is verified", "command"),
+        SlashCommandItem("grill-me", "/grill-me", "Interactive interview to resolve design decisions and edge cases", "command"),
+        SlashCommandItem("teamwork", "/teamwork", "Coordinate specialized subagents in parallel on a larger task", "command"),
+        SlashCommandItem("compact", "/compact", "Summarize conversation context to free token window", "command"),
+        SlashCommandItem("schedule", "/schedule", "Schedule a recurring cron job or one-shot timer", "command"),
+        SlashCommandItem("learn", "/learn", "Persist a preference, rule, or workflow lesson for future chats", "command")
+    )
+
+    internal fun mergeDesktopSlashCommands(existing: List<SlashCommandItem>): List<SlashCommandItem> {
+        val seen = existing.map { it.name.lowercase() }.toHashSet()
+        val extras = desktopCommands.filter { seen.add(it.name.lowercase()) }
+        return (existing + extras).sortedBy { it.name.lowercase() }
+    }
+
+    private val _commands = MutableStateFlow(mergeDesktopSlashCommands(appItems))
     /** Antigravity's "/" menu; updated by every read. */
     val commands: StateFlow<List<SlashCommandItem>> = _commands
 
@@ -100,7 +118,7 @@ object SlashCommandsCache {
                 infos = byName
                 loaded = true
                 loadedFor = request
-                _commands.value = items.sortedBy { it.name.lowercase() }
+                _commands.value = mergeDesktopSlashCommands(items)
             } else if (!loaded) {
                 val skills = runCatching { AgyProjectService.instance.fetchAllSkills(AuthPreferences.currentHubUrl).getOrNull() }
                     .getOrNull().orEmpty()
@@ -115,7 +133,7 @@ object SlashCommandsCache {
                         path = s.path
                     )
                 }
-                _commands.value = (items + appItems).sortedBy { it.name.lowercase() }
+                _commands.value = mergeDesktopSlashCommands(items + appItems)
             }
             _commands.value
         }

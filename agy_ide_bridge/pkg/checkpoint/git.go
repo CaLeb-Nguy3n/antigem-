@@ -24,10 +24,11 @@ var (
 func gitPath() string {
 	gitBinOnce.Do(func() {
 		gitBin = "git"
+		prefixGit := filepath.Join(config.TermuxPrefixDir(), "bin", "git")
 		if p := config.SafeLookPath("git"); p != "" {
 			gitBin = p
-		} else if _, err := os.Stat("/data/data/com.termux/files/usr/bin/git"); err == nil {
-			gitBin = "/data/data/com.termux/files/usr/bin/git"
+		} else if _, err := os.Stat(prefixGit); err == nil {
+			gitBin = prefixGit
 		}
 		baseEnvVal = buildBaseEnv()
 	})
@@ -49,7 +50,7 @@ func buildBaseEnv() []string {
 		}
 		env = append(env, e)
 	}
-	termuxBin := "/data/data/com.termux/files/usr/bin"
+	termuxBin := filepath.Join(config.TermuxPrefixDir(), "bin")
 	if !strings.Contains(path, termuxBin) {
 		if path == "" {
 			path = termuxBin + ":/usr/local/bin:/usr/bin:/bin"

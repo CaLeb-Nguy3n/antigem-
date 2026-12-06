@@ -296,6 +296,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val isServerOnline = agyBackend.isServerOnline
     val isReconnecting = agyBackend.isReconnecting
     val isBridgeOnline = agyBackend.isBridgeOnline
+    val localBridgeDiagnostic = ai.antigem.data.local.LocalServerManager.diagnostic
+    val localServerStatus = ai.antigem.data.local.LocalServerManager.status
     fun checkBridgeHealth() = agyBackend.checkBridgeHealth()
     val agyAuthInfo = agyBackend.agyAuthInfo
     val isAuthBusy = agyBackend.isAuthBusy

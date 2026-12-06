@@ -753,6 +753,82 @@ internal fun ServersSubScreen(
                 bridgeTestStatus?.let { Text(it, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = if (it.startsWith("✓")) QuotaGreen else Color.Red, modifier = Modifier.padding(top = 4.dp)) }
                 ai.antigem.ui.agents.BridgeVersionLine(Modifier.padding(top = 6.dp))
 
+                if (!remote) {
+                    val localDiagnostic by LocalServerManager.diagnostic.collectAsState()
+                    val localStatus by LocalServerManager.status.collectAsState()
+                    val isStarting = localStatus is LocalServerStatus.Starting
+                    val showLocalRecovery = localDiagnostic != null || !isBridgeOnline || localStatus is LocalServerStatus.Error
+                    if (showLocalRecovery) {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = localDiagnostic?.title ?: "Local bridge offline (${BuildConfig.APPLICATION_ID} • port ${BuildConfig.BRIDGE_PORT})",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                localDiagnostic?.detail?.let { detail ->
+                                    Text(
+                                        text = detail,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                                        lineHeight = 15.sp
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (localDiagnostic?.reason == ai.antigem.data.local.BridgeFailureReason.BOOTSTRAP_NOT_INSTALLED) {
+                                        Button(
+                                            onClick = onInstallTermux,
+                                            shape = RoundedCornerShape(8.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = ClaudeTerracotta)
+                                        ) {
+                                            Text("Install Runtime", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    } else {
+                                        Button(
+                                            enabled = !isStarting,
+                                            onClick = {
+                                                val defaultHub = AuthPreferences.DEFAULT_HUB_URL
+                                                val defaultBridge = AuthPreferences.DEFAULT_BRIDGE_HTTP_URL
+                                                if (!phoneChroot &&
+                                                    (AuthPreferences.isConflictingLoopbackPort(bridgeText, BuildConfig.BRIDGE_PORT, setOf(AuthPreferences.RELEASE_BRIDGE_PORT)) ||
+                                                        AuthPreferences.isConflictingLoopbackPort(hubText, BuildConfig.HUB_PORT, setOf(AuthPreferences.RELEASE_HUB_PORT)))
+                                                ) {
+                                                    hubText = defaultHub
+                                                    bridgeText = defaultBridge
+                                                    onSaveServerUrls(defaultHub, defaultBridge)
+                                                }
+                                                coroutineScope.launch {
+                                                    authPrefs.ensureLocalPortsForBuild(chroot = phoneChroot)
+                                                    LocalServerManager.restartServer(context)
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = ClaudeTerracotta)
+                                        ) {
+                                            if (isStarting) {
+                                                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp, color = Color.White)
+                                                Spacer(Modifier.width(6.dp))
+                                            }
+                                            Text(
+                                                text = if (isStarting) "Starting Bridge…" else "Auto-Reconnect / Restart Bridge",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Spacer(Modifier.height(14.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(

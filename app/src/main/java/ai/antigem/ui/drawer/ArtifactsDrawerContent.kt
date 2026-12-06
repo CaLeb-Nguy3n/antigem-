@@ -13,10 +13,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,16 +34,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import ai.antigem.data.clipboard.SafeClipboard
+import ai.antigem.data.daemon.IdeApiClient
 import ai.antigem.domain.model.ArtifactSnapshot
 import ai.antigem.theme.ClaudeTerracotta
 import ai.antigem.theme.GeminiBlue
+import ai.antigem.theme.QuotaGreen
 import ai.antigem.ui.components.ArtifactDownloadHelper
 import ai.antigem.ui.components.FullScreenImageDialog
+import ai.antigem.ui.components.LiquidGlassSurface
 import ai.antigem.ui.components.LocalFileLinkHandler
 import ai.antigem.ui.components.LocalSnackbarHostState
 import ai.antigem.ui.components.a11yMinTouchTarget
 import ai.antigem.ui.components.rememberTalkBackOn
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import ai.antigem.i18n.L
 import androidx.compose.ui.semantics.Role
@@ -50,6 +60,7 @@ import androidx.compose.ui.semantics.semantics
 fun ArtifactsDrawerContent(
     artifacts: List<ArtifactSnapshot>,
     onClose: () -> Unit,
+    onApproveOrProceed: ((ArtifactSnapshot) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -59,6 +70,7 @@ fun ArtifactsDrawerContent(
     val talkBackOn = rememberTalkBackOn()
 
     var selectedImageForPreview by remember { mutableStateOf<ArtifactSnapshot?>(null) }
+    var selectedDocForPreview by remember { mutableStateOf<ArtifactSnapshot?>(null) }
 
     Column(
         modifier = modifier
@@ -190,11 +202,10 @@ fun ArtifactsDrawerContent(
                         artifact = artifact,
                         talkBackOn = talkBackOn,
                         onOpen = {
-                            val uri = artifact.absoluteUri.ifBlank { artifact.name }
                             if (isImageArtifact(artifact)) {
                                 selectedImageForPreview = artifact
                             } else {
-                                fileLinkHandler.onOpenFile(uri)
+                                selectedDocForPreview = artifact
                             }
                         },
                         onDownload = {
@@ -218,6 +229,183 @@ fun ArtifactsDrawerContent(
             title = imgArtifact.name,
             onDismiss = { selectedImageForPreview = null }
         )
+    }
+
+    // Liquid Glass Artifact Preview Bottom Sheet (Plans, Walkthroughs, Reports) with Approve / Proceed CTA
+    selectedDocForPreview?.let { docArtifact ->
+        ArtifactPreviewBottomSheet(
+            artifact = docArtifact,
+            onOpenInIde = {
+                val uri = docArtifact.absoluteUri.ifBlank { docArtifact.name }
+                selectedDocForPreview = null
+                fileLinkHandler.onOpenFile(uri)
+            },
+            onApproveOrProceed = onApproveOrProceed?.let { approve ->
+                {
+                    selectedDocForPreview = null
+                    approve(docArtifact)
+                }
+            },
+            onDismiss = { selectedDocForPreview = null }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ArtifactPreviewBottomSheet(
+    artifact: ArtifactSnapshot,
+    onOpenInIde: () -> Unit,
+    onApproveOrProceed: (() -> Unit)?,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val isPlan = artifact.name.contains("plan", ignoreCase = true) ||
+        artifact.absoluteUri.contains("plan", ignoreCase = true) ||
+        artifact.requestFeedback
+    var content by remember(artifact.absoluteUri, artifact.name) { mutableStateOf<String?>(null) }
+    var loading by remember(artifact.absoluteUri, artifact.name) { mutableStateOf(true) }
+
+    LaunchedEffect(artifact.absoluteUri, artifact.name) {
+        loading = true
+        val cleanPath = artifact.absoluteUri.removePrefix("file://").ifBlank { artifact.name }
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val localFile = File(cleanPath)
+                if (localFile.isFile && localFile.canRead() && localFile.length() <= 512_000L) {
+                    localFile.readText()
+                } else {
+                    IdeApiClient.readFile(cleanPath)
+                }
+            }.getOrNull()
+        }
+        content = loaded?.takeIf { it.isNotBlank() } ?: artifact.summary.ifBlank { "Preview unavailable — open in IDE to view full file." }
+        loading = false
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            LiquidGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                tint = MaterialTheme.colorScheme.surfaceContainerHigh,
+                accentColor = if (isPlan) ClaudeTerracotta else GeminiBlue,
+                useBackdropBlur = false
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = artifact.name.substringAfterLast('/').ifBlank { "Artifact" },
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (artifact.summary.isNotBlank()) {
+                            Text(
+                                text = artifact.summary,
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            content?.let {
+                                SafeClipboard.copy(context, artifact.name.ifBlank { "Artifact" }, it)
+                            }
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = L.common.copy, modifier = Modifier.size(17.dp))
+                    }
+                    IconButton(
+                        onClick = onOpenInIde,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = L.common.open, modifier = Modifier.size(17.dp))
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 160.dp, max = 380.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            ) {
+                if (loading) {
+                    Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = ClaudeTerracotta)
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(14.dp)
+                    ) {
+                        Text(
+                            text = content.orEmpty(),
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onOpenInIde,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open in IDE", fontSize = 13.sp)
+                }
+                if (onApproveOrProceed != null && isPlan) {
+                    Button(
+                        onClick = onApproveOrProceed,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = QuotaGreen),
+                        modifier = Modifier.weight(1.2f)
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Approve & Proceed", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -250,14 +438,19 @@ private fun ArtifactCardItem(
         artifact.absoluteUri.substringAfterLast("/")
     }
 
-    Surface(
+    LiquidGlassSurface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(role = Role.Button, onClickLabel = L.common.open) { onOpen() },
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        shape = RoundedCornerShape(14.dp),
+        tint = MaterialTheme.colorScheme.surfaceContainerHigh,
+        accentColor = when {
+            isPlan || artifact.requestFeedback -> ClaudeTerracotta
+            isWalkthrough -> GeminiBlue
+            else -> Color.Unspecified
+        },
+        useBackdropBlur = false
     ) {
         Column(
             modifier = Modifier

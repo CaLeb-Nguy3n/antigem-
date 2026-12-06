@@ -98,6 +98,35 @@ func ExpandHome(p string) string {
 	return p
 }
 
+// TermuxPrefixDir returns the active app's Linux prefix ($PREFIX or $HOME/../usr),
+// falling back to /data/data/com.termux/files/usr only when neither is set.
+func TermuxPrefixDir() string {
+	if p := strings.TrimSpace(os.Getenv("PREFIX")); p != "" {
+		return filepath.Clean(p)
+	}
+	if home := TermuxHomeDir(); home != "" {
+		candidate := filepath.Clean(filepath.Join(home, "..", "usr"))
+		if fi, err := os.Stat(candidate); err == nil && fi.IsDir() {
+			return candidate
+		}
+	}
+	return "/data/data/com.termux/files/usr"
+}
+
+// TermuxHomeDir resolves the active app's home directory dynamically from OS/HOME/$PREFIX before falling back.
+func TermuxHomeDir() string {
+	if h, err := os.UserHomeDir(); err == nil && strings.TrimSpace(h) != "" {
+		return filepath.Clean(h)
+	}
+	if h := strings.TrimSpace(os.Getenv("HOME")); h != "" {
+		return filepath.Clean(h)
+	}
+	if p := strings.TrimSpace(os.Getenv("PREFIX")); p != "" {
+		return filepath.Clean(filepath.Join(p, "..", "home"))
+	}
+	return "/data/data/com.termux/files/home"
+}
+
 // SafeLookPath finds an executable in PATH or standard Android/Linux locations without triggering faccessat2 syscall (which causes SIGSYS on Android seccomp)
 func SafeLookPath(name string) string {
 	if filepath.IsAbs(name) {

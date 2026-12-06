@@ -6,8 +6,15 @@ import ai.antigem.ui.components.ChatToastType
 import ai.antigem.ui.components.AppToastHelper
 import ai.antigem.ui.components.LiquidGlassMotion
 import ai.antigem.ui.components.LiquidGlassSurface
+import ai.antigem.ui.components.LocalHazeState
 import ai.antigem.ui.components.pressSpringScale
 import ai.antigem.ui.components.rememberReducedMotion
+import dev.chrisbanes.haze.HazeProgressive
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -1842,15 +1849,23 @@ fun ChatScreen(
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val chatHazeState = LocalHazeState.current ?: rememberHazeState()
 
     CompositionLocalProvider(
         LocalFileLinkHandler provides fileLinkHandler,
         ai.antigem.ui.components.LocalChatWorkspace provides currentConv?.workspaceUri?.takeIf { it.isNotBlank() }?.let { ai.antigem.data.remote.HostFileUri.toPath(it) },
         androidx.compose.ui.platform.LocalUriHandler provides safeUriHandler,
-        ai.antigem.ui.components.LocalSnackbarHostState provides snackbarHostState
+        ai.antigem.ui.components.LocalSnackbarHostState provides snackbarHostState,
+        LocalHazeState provides chatHazeState
     ) {
-        // the theme's wallpaper behind the whole chat screen (TEST: only a few themes have one, see ThemeExtras)
-        Box(modifier = Modifier.fillMaxSize().themeWallpaper()) {
+        // Sibling wallpaper layer tagged as hazeSource(zIndex = 0f) so glass chrome blurs both wallpaper & messages.
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .themeWallpaper()
+                    .hazeSource(state = chatHazeState, zIndex = 0f, key = "chat_wallpaper")
+            )
             ModalNavigationDrawer(
                 drawerState = drawerState,
                 // while the artifacts panel or fullscreen floating terminal is open over it, keep TalkBack & D-pad focus out of the chat behind it
@@ -2133,20 +2148,53 @@ fun ChatScreen(
                     label = "top_bar_line"
                 )
                 val topBarLineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                val topHaze = LocalHazeState.current
+                val topIsDark = ai.antigem.theme.isAppInDarkTheme()
+                val topScreenBg = MaterialTheme.colorScheme.background
+                val topHasWallpaper = ai.antigem.theme.hasThemeWallpaper()
+                val topBarHazeStyle = remember(topScreenBg, topIsDark, topHasWallpaper) {
+                    val alpha = ai.antigem.ui.components.liquidGlassBackdropTintAlpha(
+                        isDark = topIsDark,
+                        hasWallpaper = topHasWallpaper,
+                        hasRealBlur = true
+                    )
+                    HazeStyle(
+                        backgroundColor = topScreenBg,
+                        tint = HazeTint(topScreenBg.copy(alpha = alpha)),
+                        blurRadius = 24.dp,
+                        noiseFactor = if (topIsDark) 0.04f else 0.02f,
+                        fallbackTint = HazeTint(topScreenBg.copy(alpha = if (topIsDark) 0.88f else 0.92f))
+                    )
+                }
+                val topBarProgressive = remember {
+                    HazeProgressive.verticalGradient(
+                        startIntensity = 1f,
+                        endIntensity = 0.28f,
+                        preferPerformance = true
+                    )
+                }
                 TopAppBar(
                     // shorter than Material's 64dp: one line of title and the small project pill need less
                     expandedHeight = 52.dp,
-                    modifier = Modifier.drawWithContent {
-                        drawContent()
-                        if (topBarLineAlpha > 0f) {
-                            drawLine(
-                                color = topBarLineColor.copy(alpha = topBarLineColor.alpha * topBarLineAlpha),
-                                start = androidx.compose.ui.geometry.Offset(0f, size.height - 0.5f),
-                                end = androidx.compose.ui.geometry.Offset(size.width, size.height - 0.5f),
-                                strokeWidth = 1f
-                            )
-                        }
-                    },
+                    modifier = Modifier
+                        .then(
+                            if (topHaze != null) {
+                                Modifier.hazeEffect(state = topHaze, style = topBarHazeStyle) {
+                                    progressive = topBarProgressive
+                                }
+                            } else Modifier
+                        )
+                        .drawWithContent {
+                            drawContent()
+                            if (topBarLineAlpha > 0f) {
+                                drawLine(
+                                    color = topBarLineColor.copy(alpha = topBarLineColor.alpha * topBarLineAlpha),
+                                    start = androidx.compose.ui.geometry.Offset(0f, size.height - 0.5f),
+                                    end = androidx.compose.ui.geometry.Offset(size.width, size.height - 0.5f),
+                                    strokeWidth = 1f
+                                )
+                            }
+                        },
                     title = {
                         val displayedChatTitle = remember(currentConv?.title, conversations, currentConv?.id) {
                             val fromList = conversations.firstOrNull { it.id == currentConv?.id }
@@ -2517,19 +2565,22 @@ fun ChatScreen(
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        // see-through over the theme's wallpaper (TEST, see ThemeExtras)
-                        containerColor = ai.antigem.theme.chatPartBackground()
+                        containerColor = if (topHaze != null) Color.Transparent else ai.antigem.theme.chatPartBackground()
                     )
                 )
             },
             containerColor = ai.antigem.theme.chatPartBackground(),
             contentWindowInsets = WindowInsets.statusBars
         ) { paddingValues ->
-            // Synchronized container that moves seamlessly with the IME keyboard
-            Column(
+            val contentHaze = LocalHazeState.current
+            val topOverlayPadding = paddingValues.calculateTopPadding()
+            var bottomOverlayHeightPx by remember { mutableIntStateOf(0) }
+            val bottomOverlayPadding = if (bottomOverlayHeightPx > 0) with(density) { bottomOverlayHeightPx.toDp() } else 112.dp
+            // Synchronized overlay container that moves seamlessly with the IME keyboard while allowing
+            // messages in Layer 1 to scroll physically behind the TopAppBar and floating Liquid Glass composer.
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(paddingValues)
                     .navigationBarsPadding()
                     .windowInsetsPadding(WindowInsets.imeAnimationTarget)
             ) {
@@ -2537,14 +2588,8 @@ fun ChatScreen(
                     modifier = Modifier
                         // the expanded text box takes the screen: the chat folds to nothing but stays loaded, so its
                         // scroll position is still there when the box shrinks back
-                        .then(if (inputExpanded) Modifier.height(0.dp) else Modifier.weight(1f))
-                        .fillMaxWidth()
-                        .onGloballyPositioned { coords ->
-                            // This box ends where the input area starts; the jump button sits 12dp + 38dp above that.
-                            // Y only: the chat is hidden by moving it sideways, which doesn't change it.
-                            val bottomY = coords.localToRoot(Offset(0f, coords.size.height.toFloat())).y
-                            onBottomAreaTopChanged(if (inputExpanded) null else bottomY - with(density) { (12 + 38).dp.toPx() })
-                        }
+                        .then(if (inputExpanded) Modifier.height(0.dp) else Modifier.fillMaxSize())
+                        .then(if (contentHaze != null) Modifier.hazeSource(state = contentHaze, zIndex = 1f, key = "chat_feed") else Modifier)
                 ) {
                     val sysStatus = systemConnectionState.status
                     val isServerInitializing = sysStatus == ai.antigem.data.remote.SystemStatus.STARTING || sysStatus == ai.antigem.data.remote.SystemStatus.ACQUIRING_CSRF || (sysStatus == ai.antigem.data.remote.SystemStatus.OFFLINE && isInitialGracePeriod)
@@ -2563,7 +2608,9 @@ fun ChatScreen(
 
                     if (isAgyChat && isServerStopped && messages.isEmpty()) {
                         BoxWithConstraints(
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = topOverlayPadding, bottom = bottomOverlayPadding)
                         ) {
                             val minHeight = maxHeight
                             // the card centered, the new chat's agent picker pinned at the bottom (the last slot, always
@@ -2577,7 +2624,11 @@ fun ChatScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = ai.antigem.ui.components.CenteredAbovePinnedLast
                             ) {
-                                ai.antigem.ui.components.ServerStoppedPromptCard()
+                                ai.antigem.ui.components.ServerStoppedPromptCard(
+                                    onReconnectOrRestart = { viewModel.retryConnections() },
+                                    onInstallBootstrap = { showLocalToolsInstallDialog = true },
+                                    onOpenLogs = { showLocalServerOutputDialog = true }
+                                )
                                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                     if (isFreshNewChat) {
                                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -2601,7 +2652,9 @@ fun ChatScreen(
                             // a new chat keeps its agent picker while Antigravity starts (Claude can be picked and used
                             // meanwhile); before, the whole view was replaced and the picker vanished until the hub was up
                             BoxWithConstraints(
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(top = topOverlayPadding, bottom = bottomOverlayPadding)
                             ) {
                                 val minHeight = maxHeight
                                 // the warming-up view centered, the agent picker pinned at the bottom (see above)
@@ -2626,12 +2679,15 @@ fun ChatScreen(
                                 }
                             }
                         } else {
-                            ai.antigem.ui.components.EngineWarmingUpView()
+                            ai.antigem.ui.components.EngineWarmingUpView(
+                                modifier = Modifier.padding(top = topOverlayPadding, bottom = bottomOverlayPadding)
+                            )
                         }
                     } else if (!conversationError.isNullOrBlank() && messages.isEmpty() && (isExistingConversation || currentConv != null) && !agyMissingHere) {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .padding(top = topOverlayPadding, bottom = bottomOverlayPadding)
                                 .padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
@@ -2682,10 +2738,14 @@ fun ChatScreen(
                             }
                         }
                     } else if (isExistingChat) {
-                        ai.antigem.ui.components.ConversationLoadingSkeleton()
+                        ai.antigem.ui.components.ConversationLoadingSkeleton(
+                            modifier = Modifier.padding(top = topOverlayPadding, bottom = bottomOverlayPadding)
+                        )
                     } else if (messages.isEmpty() && voiceCallItems.isEmpty()) {
                         BoxWithConstraints(
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = topOverlayPadding, bottom = bottomOverlayPadding)
                         ) {
                             val minHeight = maxHeight
                             // the cards / greeting centered, the new chat's agent picker pinned at the bottom (the last
@@ -2860,7 +2920,7 @@ fun ChatScreen(
                                 LazyColumn(
                                     state = listState,
                                     modifier = Modifier.fillMaxSize().then(chatBounce.modifier),
-                                    contentPadding = PaddingValues(top = 8.dp, bottom = 12.dp),
+                                    contentPadding = PaddingValues(top = topOverlayPadding + 8.dp, bottom = bottomOverlayPadding + 14.dp),
                                     userScrollEnabled = chatBounce.userScrollEnabled,
                                     overscrollEffect = chatBounce.overscrollEffect
                                 ) {
@@ -3057,7 +3117,15 @@ fun ChatScreen(
                                 }
                         }
                     }
+                }
 
+                // LAYER 2: Floating overlays positioned above the bottom composer (outside hazeSource so they blur Layer 1)
+                if (!inputExpanded) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = topOverlayPadding, bottom = bottomOverlayPadding)
+                    ) {
                     // Floating Scroll Up / Scroll Down Button (Instant Movement). It reads the scroll flags itself, so only
                     // the button redraws when they change, not this whole area (see ChatJumpButton)
                     ChatJumpButton(
@@ -3140,10 +3208,17 @@ fun ChatScreen(
                             item.type != "app" && item.type != "plugin" && item.type != "custom" && item.argumentHint.isBlank() &&
                             (slash == null || slash.nothingBefore) && !isActivelyRunning && attachments.isEmpty()
                     }
+                    val paletteReducedMotion = rememberReducedMotion()
                     androidx.compose.animation.AnimatedVisibility(
                         visible = slashSuggestions.isNotEmpty(),
-                        enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
-                        exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
+                        enter = fadeIn(LiquidGlassMotion.panelSpec(paletteReducedMotion)) + expandVertically(
+                            expandFrom = Alignment.Bottom,
+                            animationSpec = LiquidGlassMotion.sizeSpec(paletteReducedMotion)
+                        ),
+                        exit = fadeOut(LiquidGlassMotion.panelSpec(paletteReducedMotion)) + shrinkVertically(
+                            shrinkTowards = Alignment.Bottom,
+                            animationSpec = LiquidGlassMotion.sizeSpec(paletteReducedMotion)
+                        ),
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -3230,14 +3305,13 @@ fun ChatScreen(
                             .align(Alignment.BottomCenter)
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
-                        Surface(
+                        LiquidGlassSurface(
                             // TalkBack announces the list and how many it has (and again when that changes)
                             modifier = Modifier.fillMaxWidth().semantics { paneTitle = "${L.common.files}, ${fileSuggestions.size}" },
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                            shadowElevation = 8.dp,
-                            tonalElevation = 6.dp
+                            shape = RoundedCornerShape(16.dp),
+                            tint = MaterialTheme.colorScheme.surfaceVariant,
+                            accentColor = ClaudeTerracotta,
+                            shadowElevation = 8.dp
                         ) {
                             LazyColumn(
                                 modifier = Modifier
@@ -3293,8 +3367,27 @@ fun ChatScreen(
                             }
                         }
                     }
+                    }
                 }
 
+                // LAYER 3: Bottom composer, approvals, quick controls & banners floating OVER Layer 1
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .then(if (inputExpanded) Modifier.fillMaxSize().padding(top = topOverlayPadding) else Modifier)
+                        .onGloballyPositioned { coords ->
+                            if (!inputExpanded) {
+                                if (coords.size.height != bottomOverlayHeightPx) {
+                                    bottomOverlayHeightPx = coords.size.height
+                                }
+                                val topY = coords.localToRoot(Offset.Zero).y
+                                onBottomAreaTopChanged(topY - with(density) { (12 + 38).dp.toPx() })
+                            } else {
+                                onBottomAreaTopChanged(null)
+                            }
+                        }
+                ) {
                 val reducedMotion = rememberReducedMotion()
                 // Dynamic Bridge / Project / Model Initialization Banner
                 AnimatedVisibility(
@@ -3332,77 +3425,18 @@ fun ChatScreen(
                     }
                 }
 
-                // Disconnection / Reconnecting Inline Banner (Compact, non-intrusive with Reconnect action)
+                // Disconnection / Reconnecting Inline Banner (Compact, non-intrusive with real diagnostic + Reconnect action)
                 AnimatedVisibility(
                     visible = isAgyChat && (isServerOnline == false || isReconnecting) && messages.isNotEmpty() && !inputExpanded,
                     enter = expandVertically(LiquidGlassMotion.sizeSpec(reducedMotion)) + fadeIn(LiquidGlassMotion.panelSpec(reducedMotion)),
                     exit = shrinkVertically(LiquidGlassMotion.sizeSpec(reducedMotion)) + fadeOut(LiquidGlassMotion.panelSpec(reducedMotion))
                 ) {
-                    LiquidGlassSurface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 3.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        tint = if (isReconnecting) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.errorContainer,
-                        accentColor = if (isReconnecting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f, fill = false)
-                            ) {
-                                if (isReconnecting) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(12.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .background(MaterialTheme.colorScheme.error, CircleShape)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (isReconnecting) L.chat.screen.connectingToAntigravity else L.chat.screen.antigravityDisconnected,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (isReconnecting) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onErrorContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
-                                )
-                            }
-                            if (!isReconnecting) {
-                                TextButton(
-                                    onClick = { viewModel.retryConnections() },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(13.dp),
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = L.common.reconnect,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    ai.antigem.ui.components.ChatOfflineDiagnosticBanner(
+                        isReconnecting = isReconnecting,
+                        onReconnect = { viewModel.retryConnections() },
+                        onInstallBootstrap = { showLocalToolsInstallDialog = true },
+                        onOpenLogs = { showLocalServerOutputDialog = true }
+                    )
                 }
 
                 // Agent prompts docked above the input (both agents): permission requests, then questions
@@ -3530,7 +3564,7 @@ fun ChatScreen(
                     if (ai.antigem.ui.dsh.isDshChatOnScreen()) {
                         ai.antigem.ui.dsh.DshControlsStripOnScreen()
                     }
-                    // Antigravity chat: permission preset, thinking level, context window
+                    // Antigravity chat: Desktop Quick Bar (model, mode/effort, @context, context/compact, artifacts, permissions)
                     if (isAgyChat && !isReadOnlyChat) {
                         AgyControlsStrip(
                             viewModel = viewModel,
@@ -3540,7 +3574,18 @@ fun ChatScreen(
                                 requestedSettingsSection = ai.antigem.ui.settings.SettingsSection.COMMANDS
                                 showSettingsDialog = true
                             },
-                            onCompact = agyCompact
+                            onCompact = agyCompact,
+                            onOpenModelSelector = { showModelSelector = true },
+                            onAttachContextPath = { relPath ->
+                                val cur = inputState.text.toString()
+                                val token = "@$relPath"
+                                if (!cur.contains(token)) {
+                                    val prefix = if (cur.isNotBlank() && !cur.endsWith(" ") && !cur.endsWith("\n")) "$cur " else cur
+                                    inputState.setTextAndPlaceCursorAtEnd("$prefix$token ")
+                                }
+                            },
+                            artifactCount = artifacts.size,
+                            onOpenArtifacts = { showArtifactsDrawer = true }
                         )
                     }
 
@@ -3702,8 +3747,15 @@ fun ChatScreen(
                     voiceCallActive = voiceCall.active,
                     expanded = inputExpanded,
                     onExpandedChange = { inputExpanded = it },
+                    agentState = ai.antigem.ui.components.resolveComposerAgentStateFromMessages(
+                        hasPendingApproval = approvalItems.isNotEmpty(),
+                        isDisconnected = isAgyChat && isServerOnline == false,
+                        isRunning = isActivelyRunning || isBackgroundActive,
+                        lastMessage = messages.lastOrNull()
+                    ),
                     modifier = if (inputExpanded) Modifier.weight(1f) else Modifier
                 )
+                }
             }
         }
     }
@@ -4704,7 +4756,12 @@ fun ChatScreen(
                 ) {
                     ArtifactsDrawerContent(
                         artifacts = artifacts,
-                        onClose = { showArtifactsDrawer = false }
+                        onClose = { showArtifactsDrawer = false },
+                        onApproveOrProceed = { artifact ->
+                            showArtifactsDrawer = false
+                            val label = artifact.name.substringAfterLast('/').ifBlank { "the plan" }
+                            viewModel.sendMessage("Approve and proceed with $label")
+                        }
                     )
                 }
             }
