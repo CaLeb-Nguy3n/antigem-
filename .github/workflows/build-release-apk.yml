@@ -29,6 +29,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: 'agy_ide_bridge/go.mod'
+          cache-dependency-path: 'agy_ide_bridge/go.sum'
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -47,8 +48,9 @@ jobs:
           fi
 
       - name: Run Go bridge unit tests
-        working-directory: agy_ide_bridge
-        run: go test ./pkg/...
+        run: |
+          cp version.json agy_ide_bridge/pkg/buildinfo/version.json
+          (cd agy_ide_bridge && go test ./pkg/...)
 
       - name: Compile Debug Kotlin
         run: sh ./gradlew :app:compileDebugKotlin -Pabi=arm64 -Pchroot=false
