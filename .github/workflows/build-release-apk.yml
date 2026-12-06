@@ -74,7 +74,9 @@ jobs:
           test -n "$APK_SRC" || { echo "No debug APK found in app/build/outputs/apk/debug"; exit 1; }
           cp "$APK_SRC" "$OUT_APK"
           ls -lh output/
-          keytool -printcert -jarfile "$OUT_APK" | grep -E "(Owner:|SHA256:)"
+          APKSIGNER=$(ls -1 "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)
+          test -x "$APKSIGNER" || { echo "apksigner not found in ANDROID_HOME"; exit 1; }
+          "$APKSIGNER" verify --print-certs --verbose "$OUT_APK"
 
       - name: Upload side-by-side APK artifact
         uses: actions/upload-artifact@v4
